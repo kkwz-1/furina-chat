@@ -1,5 +1,9 @@
 import React, { useState, useEffect } from 'react'
 import { useChatStore } from '../../store/chatStore'
+import type {
+  SettingsSecurityError,
+  SettingsUpdate,
+} from '../../../shared/settings'
 
 interface SettingsDialogProps {
   isOpen: boolean
@@ -12,6 +16,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
   const [tavilyApiKey, setTavilyApiKey] = useState('')
   const [model, setModel] = useState('')
   const [characterName, setCharacterName] = useState('')
+  const [memoryEnabled, setMemoryEnabled] = useState(false)
   const [embeddingEnabled, setEmbeddingEnabled] = useState(false)
   const [embeddingModel, setEmbeddingModel] = useState('')
   const [embeddingApiKey, setEmbeddingApiKey] = useState('')
@@ -29,6 +34,14 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
   const [promptText, setPromptText] = useState('')
   const [promptLang, setPromptLang] = useState('')
   const [speedFactor, setSpeedFactor] = useState(1.0)
+  const [hasApiKey, setHasApiKey] = useState(false)
+  const [hasTavilyApiKey, setHasTavilyApiKey] = useState(false)
+  const [hasEmbeddingApiKey, setHasEmbeddingApiKey] = useState(false)
+  const [clearApiKey, setClearApiKey] = useState(false)
+  const [clearTavilyApiKey, setClearTavilyApiKey] = useState(false)
+  const [clearEmbeddingApiKey, setClearEmbeddingApiKey] = useState(false)
+  const [securityError, setSecurityError] =
+    useState<SettingsSecurityError>()
   const [saved, setSaved] = useState(false)
   const [testing, setTesting] = useState<Record<string, boolean>>({})
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string } | undefined>>({})
@@ -37,13 +50,14 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
     if (isOpen) {
       window.api.getSettings().then((s) => {
         setBaseURL(s.baseURL || '')
-        setApiKey(s.apiKey || '')
-        setTavilyApiKey(s.tavilyApiKey || '')
+        setApiKey('')
+        setTavilyApiKey('')
         setModel(s.model || '')
         setCharacterName(s.characterName || '')
+        setMemoryEnabled(s.memoryEnabled ?? false)
         setEmbeddingEnabled(s.embeddingEnabled ?? false)
         setEmbeddingModel(s.embeddingModel || '')
-        setEmbeddingApiKey(s.embeddingApiKey || '')
+        setEmbeddingApiKey('')
         setEmbeddingBaseURL(s.embeddingBaseURL || '')
         setVectorWeight(s.vectorWeight ?? 0.7)
         setTtsEnabled(s.ttsEnabled ?? false)
@@ -58,6 +72,13 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
         setPromptText(s.promptText || '')
         setPromptLang(s.promptLang || 'zh')
         setSpeedFactor(s.speedFactor ?? 1.0)
+        setHasApiKey(s.hasApiKey)
+        setHasTavilyApiKey(s.hasTavilyApiKey)
+        setHasEmbeddingApiKey(s.hasEmbeddingApiKey)
+        setClearApiKey(false)
+        setClearTavilyApiKey(false)
+        setClearEmbeddingApiKey(false)
+        setSecurityError(s.securityError)
       })
     }
   }, [isOpen])
@@ -79,13 +100,33 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
   }
 
   const handleSave = async () => {
-    await window.api.setSettings({
-      baseURL, apiKey, tavilyApiKey, model, characterName,
-      embeddingEnabled, embeddingModel, embeddingApiKey, embeddingBaseURL, vectorWeight,
+    const update: SettingsUpdate = {
+      baseURL, model, characterName, memoryEnabled,
+      embeddingEnabled, embeddingModel, embeddingBaseURL, vectorWeight,
       ttsEnabled, ttsEngine, gptSovitsWorkPath, gptModelPath, sovitsModelPath, textLang,
       genieTtsWorkPath, onnxModelDir,
       refAudioPath, promptText, promptLang, speedFactor,
-    })
+      clearApiKey, clearTavilyApiKey, clearEmbeddingApiKey,
+    }
+    if (apiKey.trim()) update.apiKey = apiKey.trim()
+    if (tavilyApiKey.trim()) update.tavilyApiKey = tavilyApiKey.trim()
+    if (embeddingApiKey.trim()) {
+      update.embeddingApiKey = embeddingApiKey.trim()
+    }
+
+    const result = await window.api.setSettings(update)
+    setHasApiKey(result.hasApiKey)
+    setHasTavilyApiKey(result.hasTavilyApiKey)
+    setHasEmbeddingApiKey(result.hasEmbeddingApiKey)
+    setSecurityError(result.securityError)
+    if (result.securityError) return
+
+    setApiKey('')
+    setTavilyApiKey('')
+    setEmbeddingApiKey('')
+    setClearApiKey(false)
+    setClearTavilyApiKey(false)
+    setClearEmbeddingApiKey(false)
     // 同步内存中的角色名，标题栏/铭牌立即生效（无需重启）
     useChatStore.setState({ characterName })
     setSaved(true)
@@ -108,18 +149,57 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
 
         {/* Body */}
         <div className="px-5 py-4 space-y-4 overflow-y-auto flex-1">
+          {securityError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2"
+            >
+              <p className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                安全存储不可用
+              </p>
+              <p className="mt-1 text-[10px] text-red-500 dark:text-red-300">
+                {securityError.message}
+              </p>
+            </div>
+          )}
           <InputField
             label="API 地址" value={baseURL} onChange={setBaseURL}
             placeholder="https://api.deepseek.com/v1" hint="API 服务端点，兼容 OpenAI 格式即可"
           />
           <InputField
-            label="API Key" value={apiKey} onChange={setApiKey}
-            placeholder="sk-..." type="password" hint="你的 API 密钥，不会上传到任何第三方"
+            label="API Key" value={apiKey}
+            onChange={(value) => {
+              setApiKey(value)
+              if (value) setClearApiKey(false)
+            }}
+            placeholder={hasApiKey ? '已安全保存；留空保持不变' : 'sk-...'}
+            type="password"
+            hint={clearApiKey
+              ? '保存后将删除已保存的 API Key'
+              : hasApiKey
+                ? '密钥由 Windows 安全存储加密；输入新值可替换'
+                : '密钥只会加密保存在本机'}
+            configured={hasApiKey}
+            clearPending={clearApiKey}
+            onClear={() => setClearApiKey((value) => !value)}
             onTest={() => handleTest('chat')} testing={testing['chat']} testResult={testResults['chat']}
           />
           <InputField
-            label="Tavily API Key" value={tavilyApiKey} onChange={setTavilyApiKey}
-            placeholder="tvly-..." type="password" hint="AI 搜索专用 Key，去 tavily.com 免费注册。每月 1000 次免费搜索"
+            label="Tavily API Key" value={tavilyApiKey}
+            onChange={(value) => {
+              setTavilyApiKey(value)
+              if (value) setClearTavilyApiKey(false)
+            }}
+            placeholder={hasTavilyApiKey ? '已安全保存；留空保持不变' : 'tvly-...'}
+            type="password"
+            hint={clearTavilyApiKey
+              ? '保存后将删除已保存的 Tavily API Key'
+              : hasTavilyApiKey
+                ? '密钥由 Windows 安全存储加密；输入新值可替换'
+                : '用于联网搜索，密钥只会加密保存在本机'}
+            configured={hasTavilyApiKey}
+            clearPending={clearTavilyApiKey}
+            onClear={() => setClearTavilyApiKey((value) => !value)}
             onTest={() => handleTest('tavily')} testing={testing['tavily']} testResult={testResults['tavily']}
           />
           <InputField
@@ -132,6 +212,30 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
           />
 
           <div className="border-t border-surface-200 dark:border-surface-700/30 pt-1" />
+
+          <div className="flex items-center justify-between">
+            <label className="text-[11px] font-medium text-surface-500 dark:text-surface-400">
+              启用长期记忆
+            </label>
+            <button
+              type="button"
+              onClick={() => setMemoryEnabled(!memoryEnabled)}
+              className={`relative w-9 h-5 rounded-full transition-colors ${
+                memoryEnabled
+                  ? 'bg-amber-500/70'
+                  : 'bg-surface-300 dark:bg-surface-700'
+              }`}
+            >
+              <span
+                className={`absolute left-0.5 top-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+                  memoryEnabled ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+          <p className="text-[10px] text-surface-400 dark:text-surface-600 -mt-1">
+            提取的长期记忆以明文 JSON 保存在本机，不会自动同步到云端
+          </p>
 
           {/* 语义记忆 */}
           <div className="flex items-center justify-between">
@@ -161,8 +265,23 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
                 placeholder="text-embedding-3-small" hint="硅基流动: BAAI/bge-m3 | OpenAI: text-embedding-3-small | Ollama: bge-m3"
               />
               <InputField
-                label="嵌入 Key" value={embeddingApiKey} onChange={setEmbeddingApiKey}
-                placeholder="留空则使用主 API Key" type="password" hint="独立的嵌入 API 密钥。支持 OpenAI 或任何兼容服务"
+                label="嵌入 Key" value={embeddingApiKey}
+                onChange={(value) => {
+                  setEmbeddingApiKey(value)
+                  if (value) setClearEmbeddingApiKey(false)
+                }}
+                placeholder={hasEmbeddingApiKey
+                  ? '已安全保存；留空保持不变'
+                  : '留空则使用主 API Key'}
+                type="password"
+                hint={clearEmbeddingApiKey
+                  ? '保存后将删除独立嵌入 Key，并回退到主 API Key'
+                  : hasEmbeddingApiKey
+                    ? '独立嵌入密钥已由 Windows 安全存储加密'
+                    : '可选；留空时使用主 API Key'}
+                configured={hasEmbeddingApiKey}
+                clearPending={clearEmbeddingApiKey}
+                onClear={() => setClearEmbeddingApiKey((value) => !value)}
                 onTest={() => handleTest('embedding')} testing={testing['embedding']} testResult={testResults['embedding']}
               />
               <InputField
@@ -208,7 +327,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
             </button>
           </div>
           <p className="text-[10px] text-surface-400 dark:text-surface-600 -mt-1">
-            GPT-SoVITS（音质最佳）或 Genie-TTS（轻量 ONNX，模型已内置）
+            GPT-SoVITS（音质最佳）或 Genie-TTS（轻量 ONNX，模型需外置）
           </p>
 
           {ttsEnabled && (
@@ -246,7 +365,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
                   <InputField label="整合包路径" value={genieTtsWorkPath} onChange={setGenieTtsWorkPath}
                     placeholder="留空使用系统 Python" hint="含 runtime/python.exe，留空则用系统 python" />
                   <InputField label="ONNX 模型目录" value={onnxModelDir} onChange={setOnnxModelDir}
-                    placeholder="留空使用内置模型" hint="留空则自动使用应用自带的芙宁娜 ONNX 模型" />
+                    placeholder="请选择外置 ONNX 模型目录" hint="模型不随安装包分发，需自行准备并填写目录" />
                   <InputField label="参考音频" value={refAudioPath} onChange={setRefAudioPath}
                     placeholder="留空使用内置参考音频" hint="留空则自动使用应用自带的芙宁娜参考音频" />
                   <InputField label="参考文本" value={promptText} onChange={setPromptText}
@@ -284,7 +403,13 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
           </div>
           <button
             onClick={handleSave}
-            className="px-5 py-1.5 rounded-lg text-xs font-medium bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 dark:hover:bg-amber-500/25 active:scale-95 transition-all"
+            disabled={Boolean(securityError)}
+            title={securityError ? '请先重启应用并恢复 Windows 安全存储' : undefined}
+            className={`px-5 py-1.5 rounded-lg text-xs font-medium border transition-all ${
+              securityError
+                ? 'cursor-not-allowed border-surface-300 dark:border-surface-700 text-surface-400 opacity-60'
+                : 'bg-amber-500/10 dark:bg-amber-500/15 border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 dark:hover:bg-amber-500/25 active:scale-95'
+            }`}
           >
             保存
           </button>
@@ -300,7 +425,22 @@ const InputField: React.FC<{
   placeholder: string; hint: string; type?: string
   onTest?: () => void; testing?: boolean
   testResult?: { ok: boolean; message: string }
-}> = ({ label, value, onChange, placeholder, hint, type, onTest, testing, testResult }) => (
+  configured?: boolean; clearPending?: boolean
+  onClear?: () => void
+}> = ({
+  label,
+  value,
+  onChange,
+  placeholder,
+  hint,
+  type,
+  onTest,
+  testing,
+  testResult,
+  configured,
+  clearPending,
+  onClear,
+}) => (
   <div>
     <label className="block text-[11px] font-medium text-surface-500 dark:text-surface-400 mb-1">{label}</label>
     <div className="flex gap-2">
@@ -320,6 +460,19 @@ const InputField: React.FC<{
           }`}
         >
           {testing ? '...' : '测试'}
+        </button>
+      )}
+      {onClear && configured && (
+        <button
+          type="button"
+          onClick={onClear}
+          className={`flex-shrink-0 px-2.5 py-2 rounded-lg text-[10px] font-medium border transition-all active:scale-95 ${
+            clearPending
+              ? 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+              : 'border-red-500/20 bg-red-500/5 text-red-500 hover:bg-red-500/10'
+          }`}
+        >
+          {clearPending ? '撤销' : '清除'}
         </button>
       )}
     </div>

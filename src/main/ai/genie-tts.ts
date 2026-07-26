@@ -15,6 +15,12 @@ import { join } from 'path'
 import type { AppSettings } from '../../shared/types'
 import { resolveAssetPath, findOnnxModelDir, findRefAudio } from '../utils/paths'
 import { killProcessTree } from '../utils/process'
+import {
+  createRunAbortScope,
+  createRunSerialQueue,
+  fetchConfiguration,
+  invalidateCacheOnRunAbort,
+} from './run-abort'
 
 const DEFAULT_PORT = 9881
 const DEFAULT_HOST = '127.0.0.1'
@@ -22,7 +28,7 @@ const TTS_TIMEOUT_MS = 120000
 const HEALTH_CHECK_TIMEOUT_MS = 5000
 
 let serverProcess: ChildProcess | null = null
-let serverUrl = `http://${DEFAULT_HOST}:${DEFAULT_PORT}`
+const serverUrl = `http://${DEFAULT_HOST}:${DEFAULT_PORT}`
 
 // 当前已加载的角色状态（避免重复加载）
 let loadedCharacter: {
@@ -32,6 +38,7 @@ let loadedCharacter: {
   refAudio: string
   refText: string
 } | null = null
+const characterConfigurationQueue = createRunSerialQueue()
 
 // ===== 服务器生命周期 =====
 
@@ -142,15 +149,19 @@ async function loadCharacter(
   onnxDir: string,
   lang: string,
 ): Promise<void> {
-  const response = await fetch(`${serverUrl}/load_character`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      character_name: name,
-      onnx_model_dir: onnxDir,
-      language: lang || 'zh',
-    }),
-  })
+  const response = await fetchConfiguration(
+    `${serverUrl}/load_character`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        character_name: name,
+        onnx_model_dir: onnxDir,
+        language: lang || 'zh',
+      }),
+    },
+    TTS_TIMEOUT_MS,
+  )
 
   if (!response.ok) {
     const detail = await response.text().catch(() => '')
@@ -171,16 +182,20 @@ async function setReferenceAudio(
   audioText: string,
   lang: string,
 ): Promise<void> {
-  const response = await fetch(`${serverUrl}/set_reference_audio`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      character_name: name,
-      audio_path: audioPath,
-      audio_text: audioText || '',
-      language: lang || 'zh',
-    }),
-  })
+  const response = await fetchConfiguration(
+    `${serverUrl}/set_reference_audio`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        character_name: name,
+        audio_path: audioPath,
+        audio_text: audioText || '',
+        language: lang || 'zh',
+      }),
+    },
+    TTS_TIMEOUT_MS,
+  )
 
   if (!response.ok) {
     const detail = await response.text().catch(() => '')
@@ -196,49 +211,87 @@ async function setReferenceAudio(
  * 确保角色已加载且参考音频已设置。
  * 仅在配置变更时重新加载，避免每次 TTS 都重复调用。
  */
-export async function ensureCharacter(settings: AppSettings): Promise<void> {
-  const name = 'furina'
-  const onnxDir = resolveAssetPath(settings.onnxModelDir?.trim() || '') || findOnnxModelDir()
-  const refAudio = resolveAssetPath(settings.refAudioPath?.trim() || '') || findRefAudio()
-  const refText = settings.promptText?.trim() || '你好，我是芙宁娜'
-  const lang = settings.promptLang?.trim() || 'zh'
+export async function ensureCharacter(
+  settings: AppSettings,
+  signal?: AbortSignal,
+): Promise<void> {
+  const runSignal = signal ?? new AbortController().signal
+  const disposeInvalidation = invalidateCacheOnRunAbort(
+    runSignal,
+    () => {
+      loadedCharacter = null
+    },
+  )
+  try {
+    return await characterConfigurationQueue.run(
+      runSignal,
+      async (lease) => {
+        lease.assertCurrent()
+        const name = 'furina'
+        const onnxDir =
+          resolveAssetPath(settings.onnxModelDir?.trim() || '')
+          || findOnnxModelDir()
+        const refAudio =
+          resolveAssetPath(settings.refAudioPath?.trim() || '')
+          || findRefAudio()
+        const refText =
+          settings.promptText?.trim() || '你好，我是芙宁娜'
+        const lang = settings.promptLang?.trim() || 'zh'
 
-  if (!onnxDir) {
-    throw new Error('未找到 ONNX 模型——请在设置中填写路径，或将 genie-tts-model 放在应用目录下')
-  }
-  if (!refAudio) {
-    throw new Error('未找到参考音频——请在设置中填写路径，或将 ref_normal.wav 放在应用目录下')
-  }
+        if (!onnxDir) {
+          throw new Error(
+            '未找到 ONNX 模型——请在设置中填写路径，'
+            + '或将 genie-tts-model 放在应用目录下',
+          )
+        }
+        if (!refAudio) {
+          throw new Error(
+            '未找到参考音频——请在设置中填写路径，'
+            + '或将 ref_normal.wav 放在应用目录下',
+          )
+        }
 
-  // 检查是否需要重新加载
-  const needsReload =
-    !loadedCharacter ||
-    loadedCharacter.name !== name ||
-    loadedCharacter.onnxDir !== onnxDir ||
-    loadedCharacter.lang !== lang
+        const needsReload =
+          !loadedCharacter
+          || loadedCharacter.name !== name
+          || loadedCharacter.onnxDir !== onnxDir
+          || loadedCharacter.lang !== lang
 
-  const needsRefAudio =
-    needsReload ||
-    loadedCharacter!.refAudio !== refAudio ||
-    loadedCharacter!.refText !== refText
+        const needsRefAudio =
+          needsReload
+          || loadedCharacter!.refAudio !== refAudio
+          || loadedCharacter!.refText !== refText
 
-  if (needsReload) {
-    await loadCharacter(name, onnxDir, lang)
-    loadedCharacter = {
-      name,
-      onnxDir,
-      lang,
-      refAudio: '',
-      refText: '',
-    }
-  }
+        if (needsReload) {
+          await loadCharacter(name, onnxDir, lang)
+          lease.assertCurrent()
+          loadedCharacter = {
+            name,
+            onnxDir,
+            lang,
+            refAudio: '',
+            refText: '',
+          }
+        }
 
-  if (needsRefAudio) {
-    await setReferenceAudio(name, refAudio, refText, lang)
-    if (loadedCharacter) {
-      loadedCharacter.refAudio = refAudio
-      loadedCharacter.refText = refText
-    }
+        if (needsRefAudio) {
+          await setReferenceAudio(
+            name,
+            refAudio,
+            refText,
+            lang,
+          )
+          lease.assertCurrent()
+          if (loadedCharacter) {
+            loadedCharacter.refAudio = refAudio
+            loadedCharacter.refText = refText
+          }
+        }
+        lease.assertCurrent()
+      },
+    )
+  } finally {
+    disposeInvalidation()
   }
 }
 
@@ -286,31 +339,24 @@ export async function synthesizeSpeech(
   settings: AppSettings,
   signal?: AbortSignal,
 ): Promise<Buffer> {
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS)
-
-  if (signal) {
-    if (signal.aborted) {
-      clearTimeout(timeoutId)
-      throw new Error('TTS synthesis aborted')
-    }
-    signal.addEventListener('abort', () => controller.abort(), { once: true })
-  }
+  const scope = createRunAbortScope(signal, TTS_TIMEOUT_MS)
 
   try {
-    const response = await fetch(`${serverUrl}/tts`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        character_name: 'furina',
-        text,
-        split_sentence: false,
+    const response = await scope.race(
+      fetch(`${serverUrl}/tts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          character_name: 'furina',
+          text,
+          split_sentence: false,
+        }),
+        signal: scope.signal,
       }),
-      signal: controller.signal,
-    })
+    )
 
     if (!response.ok) {
-      const detail = await response.text().catch(() => '')
+      const detail = await scope.race(response.text()).catch(() => '')
       throw new Error(
         `Genie-TTS /tts HTTP ${response.status}: ${detail.slice(0, 200)}`,
       )
@@ -324,7 +370,7 @@ export async function synthesizeSpeech(
     }
 
     while (true) {
-      const { done, value } = await reader.read()
+      const { done, value } = await scope.race(reader.read())
       if (done) break
       if (value) chunks.push(Buffer.from(value))
     }
@@ -336,14 +382,8 @@ export async function synthesizeSpeech(
     const pcm = Buffer.concat(chunks)
     const header = buildWavHeader(pcm.length)
     return Buffer.concat([header, pcm])
-  } catch (err: any) {
-    if (err?.name === 'AbortError') {
-      const reason = signal?.aborted ? '用户取消' : '合成超时'
-      throw new Error(`TTS ${reason}`)
-    }
-    throw err
   } finally {
-    clearTimeout(timeoutId)
+    scope.dispose()
   }
 }
 

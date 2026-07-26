@@ -1,4 +1,19 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
+import {
+  createAudioRunQueue,
+  type AudioChunk,
+  type AudioReset,
+} from './audioRunQueue'
+
+interface RunAudioPayload {
+  runId: string
+  audioData: Uint8Array
+}
 
 interface UseTTSReturn {
   isPlaying: boolean
@@ -6,36 +21,61 @@ interface UseTTSReturn {
   stopAudio: () => void
 }
 
-/**
- * TTS 音频播放 + 嘴型同步 Hook
- *
- * 监听 CHAT_AUDIO IPC 事件（逐句 WAV 块），使用 Web Audio API 顺序播放。
- * 每句播完后自动播下一句，句间 AnalyserNode 短暂归零（自然停顿）。
- *
- * 复用：主窗口 Avatar 和桌面精灵窗口各调用一次。
- * 主窗口 muted=true（仅嘴型），精灵窗口 muted=false（出声+嘴型）。
- */
+const LEGACY_RUN_ID = 'legacy'
+
+function normalizeAudioPayload(payload: unknown): AudioChunk | null {
+  if (payload instanceof Uint8Array) {
+    return { runId: LEGACY_RUN_ID, audioData: payload }
+  }
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    typeof (payload as RunAudioPayload).runId === 'string' &&
+    (payload as RunAudioPayload).audioData instanceof Uint8Array
+  ) {
+    return payload as RunAudioPayload
+  }
+  return null
+}
+
+function normalizeReset(payload: unknown): AudioReset {
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    typeof (payload as { runId?: unknown }).runId === 'string'
+  ) {
+    return { runId: (payload as { runId: string }).runId }
+  }
+  return {}
+}
+
 export function useTTS(muted = false): UseTTSReturn {
   const [isPlaying, setIsPlaying] = useState(false)
-  const [analyserNode, setAnalyserNode] = useState<AnalyserNode | null>(null)
+  const [analyserNode, setAnalyserNode] =
+    useState<AnalyserNode | null>(null)
 
   const audioContextRef = useRef<AudioContext | null>(null)
   const sourceRef = useRef<AudioBufferSourceNode | null>(null)
   const analyserRef = useRef<AnalyserNode | null>(null)
-
-  // 音频队列：逐句 WAV 块
-  const audioQueueRef = useRef<Uint8Array[]>([])
   const isPlayingRef = useRef(false)
-  const doneReceivedRef = useRef(false)
+  const queueRef = useRef(createAudioRunQueue())
+  const playNextRef = useRef<() => Promise<void>>(async () => {})
+  const mutedRef = useRef(muted)
+  mutedRef.current = muted
 
-  const updateAnalyser = useCallback((node: AnalyserNode | null) => {
-    analyserRef.current = node
-    setAnalyserNode(node)
-  }, [])
+  const updateAnalyser = useCallback(
+    (node: AnalyserNode | null) => {
+      analyserRef.current = node
+      setAnalyserNode(node)
+    },
+    [],
+  )
 
-  // 懒初始化 AudioContext
   const getAudioContext = useCallback((): AudioContext | null => {
-    if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
+    if (
+      !audioContextRef.current ||
+      audioContextRef.current.state === 'closed'
+    ) {
       try {
         audioContextRef.current = new AudioContext()
       } catch {
@@ -45,168 +85,167 @@ export function useTTS(muted = false): UseTTSReturn {
     return audioContextRef.current
   }, [])
 
-  const stopAudio = useCallback(() => {
-    audioQueueRef.current = []
-    doneReceivedRef.current = false
-    if (sourceRef.current) {
+  const silenceCurrent = useCallback(() => {
+    const source = sourceRef.current
+    sourceRef.current = null
+    if (source) {
+      source.onended = null
       try {
-        sourceRef.current.stop()
-        sourceRef.current.disconnect()
+        source.stop()
+        source.disconnect()
       } catch {
-        // 已自然结束或尚未启动
+        // The source may already have ended.
       }
-      sourceRef.current = null
+    }
+    try {
+      analyserRef.current?.disconnect()
+    } catch {
+      // The analyser may not be connected.
     }
     isPlayingRef.current = false
     updateAnalyser(null)
     setIsPlaying(false)
   }, [updateAnalyser])
 
-  // 从队列取下一句播放
-  const playNextInQueue = useCallback(async () => {
-    const queue = audioQueueRef.current
-    if (queue.length === 0) {
-      isPlayingRef.current = false
+  const requestPlayback = useCallback(() => {
+    void playNextRef.current()
+  }, [])
+
+  playNextRef.current = async () => {
+    if (isPlayingRef.current) return
+
+    const queued = queueRef.current.take()
+    if (!queued) {
       updateAnalyser(null)
       setIsPlaying(false)
       return
     }
 
-    const audioData = queue.shift()!
-    if (!audioData || audioData.byteLength === 0) {
-      playNextInQueue()
-      return
-    }
-
     isPlayingRef.current = true
-
-    const ctx = getAudioContext()
-    if (!ctx) {
-      playNextInQueue()
+    const context = getAudioContext()
+    if (!context) {
+      isPlayingRef.current = false
+      requestPlayback()
       return
     }
 
-    // 处理 autoplay policy
-    if (ctx.state === 'suspended') {
+    if (context.state === 'suspended') {
       try {
-        await ctx.resume()
+        await context.resume()
       } catch {
-        console.warn('[TTS] AudioContext resume failed')
-        playNextInQueue()
+        isPlayingRef.current = false
+        requestPlayback()
         return
       }
     }
+    if (!queueRef.current.isCurrent(queued)) return
 
-    const bufferCopy = (audioData.buffer as ArrayBuffer).slice(
-      audioData.byteOffset,
-      audioData.byteOffset + audioData.byteLength,
+    const bytes = queued.audioData
+    const buffer = (bytes.buffer as ArrayBuffer).slice(
+      bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength,
     )
 
-    let audioBuffer: AudioBuffer
+    let decoded: AudioBuffer
     try {
-      audioBuffer = await ctx.decodeAudioData(bufferCopy)
-    } catch (err) {
-      console.error('[TTS] Audio decode failed:', err)
-      playNextInQueue() // 跳过坏块，继续下一个
+      decoded = await context.decodeAudioData(buffer)
+    } catch {
+      if (queueRef.current.isCurrent(queued)) {
+        isPlayingRef.current = false
+        requestPlayback()
+      }
       return
     }
+    if (!queueRef.current.isCurrent(queued)) return
 
-    const source = ctx.createBufferSource()
-    source.buffer = audioBuffer
-
-    const analyser = ctx.createAnalyser()
+    const source = context.createBufferSource()
+    source.buffer = decoded
+    const analyser = context.createAnalyser()
     analyser.fftSize = 256
     analyser.smoothingTimeConstant = 0.3
-
     source.connect(analyser)
-    if (!muted) {
-      analyser.connect(ctx.destination)
-    }
+    if (!mutedRef.current) analyser.connect(context.destination)
 
     sourceRef.current = source
     updateAnalyser(analyser)
     setIsPlaying(true)
 
     source.onended = () => {
+      if (sourceRef.current !== source) return
       sourceRef.current = null
-      // 不在这里清 analyser — playNextInQueue 会处理
-      playNextInQueue()
+      isPlayingRef.current = false
+      requestPlayback()
     }
-
     source.start(0)
-  }, [getAudioContext, updateAnalyser, muted])
+  }
 
-  // 队列上限，防止音频块堆积撑爆内存（约 50 个 WAV chunk ≈ 数秒音频缓冲）
-  const MAX_QUEUE_SIZE = 50
-
-  // 入队新音频块
   const enqueueAudio = useCallback(
-    (audioData: Uint8Array) => {
-      if (audioQueueRef.current.length >= MAX_QUEUE_SIZE) {
-        // 丢弃最早的块，防止内存无限增长
-        audioQueueRef.current.shift()
+    (payload: unknown) => {
+      const chunk = normalizeAudioPayload(payload)
+      if (!chunk || chunk.audioData.byteLength === 0) return
+
+      const previousRunId = queueRef.current.activeRunId()
+      queueRef.current.enqueue(chunk)
+      if (previousRunId && previousRunId !== chunk.runId) {
+        silenceCurrent()
       }
-      audioQueueRef.current.push(audioData)
-      if (!isPlayingRef.current) {
-        playNextInQueue()
-      }
+      requestPlayback()
     },
-    [playNextInQueue],
+    [requestPlayback, silenceCurrent],
   )
 
-  // 标记音频流已结束（可能还有队列剩余，继续播完）
-  const onAudioDone = useCallback(() => {
-    doneReceivedRef.current = true
-  }, [])
+  const resetAudio = useCallback(
+    (payload?: unknown) => {
+      if (!queueRef.current.reset(normalizeReset(payload))) return
+      silenceCurrent()
+    },
+    [silenceCurrent],
+  )
 
-  // 监听 IPC 音频事件
+  const stopAudio = useCallback(() => {
+    queueRef.current.reset()
+    silenceCurrent()
+  }, [silenceCurrent])
+
   useEffect(() => {
-    const unsubAudio = window.api.onAudio((audioData: Uint8Array) => {
-      enqueueAudio(audioData)
+    const unsubscribeAudio = window.api.onAudio(enqueueAudio)
+    const unsubscribeDone = window.api.onAudioDone(() => {
+      // Queue draining, rather than the producer's done event, ends playback.
     })
-    const unsubDone = window.api.onAudioDone(() => {
-      onAudioDone()
-    })
+    const unsubscribeReset = window.api.onAudioReset(resetAudio)
 
     return () => {
-      unsubAudio()
-      unsubDone()
+      unsubscribeAudio()
+      unsubscribeDone()
+      unsubscribeReset()
       stopAudio()
     }
-  }, [enqueueAudio, onAudioDone, stopAudio])
+  }, [enqueueAudio, resetAudio, stopAudio])
 
-  // 卸载时清理
-  useEffect(() => {
-    return () => {
+  useEffect(
+    () => () => {
       stopAudio()
       if (
         audioContextRef.current &&
         audioContextRef.current.state !== 'closed'
       ) {
-        audioContextRef.current.close().catch(() => {})
+        void audioContextRef.current.close()
       }
-    }
-  }, [stopAudio])
+    },
+    [stopAudio],
+  )
 
   return { isPlaying, analyserNode, stopAudio }
 }
 
-/**
- * 从 AnalyserNode 读取当前 RMS 音频幅度 (0-1)
- * 在 requestAnimationFrame 中调用，驱动 Live2D 嘴型参数
- */
 export function getAudioLevel(analyser: AnalyserNode): number {
-  const bufferLength = analyser.frequencyBinCount
-  const dataArray = new Uint8Array(bufferLength)
-  analyser.getByteTimeDomainData(dataArray)
+  const data = new Uint8Array(analyser.frequencyBinCount)
+  analyser.getByteTimeDomainData(data)
 
   let sum = 0
-  for (let i = 0; i < bufferLength; i++) {
-    const normalized = (dataArray[i] - 128) / 128
+  for (const value of data) {
+    const normalized = (value - 128) / 128
     sum += normalized * normalized
   }
-  const rms = Math.sqrt(sum / bufferLength)
-
-  // 语音 RMS 通常在 0.05-0.3，×3.5 映射到 0-1 可见范围
-  return Math.min(1, rms * 3.5)
+  return Math.min(1, Math.sqrt(sum / data.length) * 3.5)
 }

@@ -3,10 +3,9 @@ import { useChatStore } from '../../store/chatStore'
 
 interface TitleBarProps {
   onToggleSidebar: () => void
-  onOpenSettings: () => void
 }
 
-const TitleBar: React.FC<TitleBarProps> = ({ onToggleSidebar, onOpenSettings }) => {
+const TitleBar: React.FC<TitleBarProps> = ({ onToggleSidebar }) => {
   const theme = useChatStore((s) => s.theme)
   const setTheme = useChatStore((s) => s.setTheme)
   const characterName = useChatStore((s) => s.characterName)

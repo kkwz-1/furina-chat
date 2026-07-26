@@ -9,7 +9,6 @@ interface SessionItem {
 
 interface SidebarProps {
   isOpen: boolean
-  onToggle: () => void
   onSelectSession: (id: string) => void
   onNewSession: () => void
   onDeleteSession: (id: string) => void
@@ -20,7 +19,6 @@ interface SidebarProps {
 
 const Sidebar: React.FC<SidebarProps> = ({
   isOpen,
-  onToggle,
   onSelectSession,
   onNewSession,
   onDeleteSession,

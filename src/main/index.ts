@@ -1,22 +1,65 @@
-import { app, BrowserWindow, shell, screen } from 'electron'
-import { join } from 'path'
-import { registerAllIpc } from './ipc'
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  nativeImage,
+  screen,
+  shell,
+  Tray,
+} from 'electron'
+import { join } from 'node:path'
+import {
+  getMainWindow,
+  getMascotWindow,
+  registerAllIpc,
+  setMainWindow,
+  setMascotWindow,
+} from './ipc'
 import { registerMascotIpc } from './ipc/mascot.ipc'
-import { startGenieServer, stopGenieServer } from './ai/genie-tts'
-import { startGptSovitsServer, stopGptSovitsServer } from './ai/gpt-sovits-tts'
+import {
+  startGenieServer,
+  stopGenieServer,
+} from './ai/genie-tts'
+import {
+  startGptSovitsServer,
+  stopGptSovitsServer,
+} from './ai/gpt-sovits-tts'
 import { loadSettings } from './storage/settings'
+import { configureSingleInstance } from './windows/single-instance'
 
-// 简易 dev 检测（无需额外依赖）
 const isDev = !app.isPackaged
+const SHUTDOWN_TIMEOUT_MS = 2_000
 
-let mainWindow: BrowserWindow | null = null
-let mascotWindow: BrowserWindow | null = null
-// IPC handler 只注册一次：activate 重建窗口时再次注册会抛
-// "Attempted to register a second handler"
+export type DesktopShutdownHook = () => void | Promise<void>
+
+let tray: Tray | null = null
 let ipcRegistered = false
+let shutdownHook: DesktopShutdownHook = () => {}
+let shutdownStarted = false
+let shutdownComplete = false
 
-function createWindow(): void {
-  mainWindow = new BrowserWindow({
+const ownsSingleInstance = configureSingleInstance(app, () => {
+  if (app.isReady()) {
+    showMainWindow()
+    return
+  }
+  void app.whenReady().then(showMainWindow)
+})
+
+export function setDesktopShutdownHook(hook: DesktopShutdownHook): void {
+  shutdownHook = hook
+}
+
+function showMainWindow(): void {
+  const main = getMainWindow()
+  if (!main) return
+  if (main.isMinimized()) main.restore()
+  main.show()
+  main.focus()
+}
+
+function createMainWindow(): BrowserWindow {
+  const main = new BrowserWindow({
     width: 1000,
     height: 680,
     minWidth: 800,
@@ -26,47 +69,54 @@ function createWindow(): void {
     titleBarStyle: 'hidden',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false,
+      sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
+      webSecurity: true,
     },
   })
+  setMainWindow(main)
 
-  mainWindow.webContents.setWindowOpenHandler((details) => {
+  main.webContents.setWindowOpenHandler(({ url: rawUrl }) => {
     try {
-      const url = new URL(details.url)
+      const url = new URL(rawUrl)
       if (url.protocol === 'http:' || url.protocol === 'https:') {
-        shell.openExternal(details.url)
+        void shell.openExternal(url.href)
       }
-    } catch { /* ignore */ }
+    } catch {
+      // Invalid external URLs are denied.
+    }
     return { action: 'deny' }
   })
 
-  // 主窗口关闭 → 停 TTS 服务器
-  mainWindow.on('closed', () => {
-    stopGptSovitsServer()
-    stopGenieServer()
-    mainWindow = null
+  main.on('close', (event) => {
+    if (shutdownComplete) return
+    event.preventDefault()
+    main.hide()
+  })
+  main.on('closed', () => {
+    if (getMainWindow() === main) setMainWindow(null)
   })
 
   if (isDev && process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+    void main.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    void main.loadFile(join(__dirname, '../renderer/index.html'))
   }
+  return main
 }
 
-function createMascotWindow(): void {
-  const primaryDisplay = screen.getPrimaryDisplay()
-  const { width: screenW, height: screenH } = primaryDisplay.workAreaSize
-  const mascotW = 800
-  const mascotH = 1080
+function createMascotWindow(): BrowserWindow {
+  const { width: screenWidth, height: screenHeight } =
+    screen.getPrimaryDisplay().workAreaSize
+  const width = 800
+  const height = 1080
 
-  mascotWindow = new BrowserWindow({
-    width: mascotW,
-    height: mascotH,
-    x: screenW - mascotW - 20,
-    y: Math.round((screenH - mascotH) / 2),
+  const mascot = new BrowserWindow({
+    width,
+    height,
+    x: screenWidth - width - 20,
+    y: Math.round((screenHeight - height) / 2),
     minWidth: 300,
     minHeight: 450,
     frame: false,
@@ -74,83 +124,149 @@ function createMascotWindow(): void {
     alwaysOnTop: true,
     resizable: false,
     hasShadow: false,
+    skipTaskbar: true,
     backgroundColor: '#00000000',
     webPreferences: {
-      preload: join(__dirname, '../preload/index.js'),
-      sandbox: false,
+      preload: join(__dirname, '../preload/mascot.js'),
+      sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
-      webSecurity: false,
+      webSecurity: true,
+      backgroundThrottling: false,
     },
   })
+  setMascotWindow(mascot)
 
-  // 参考 open-yachiyo：原生锁定宽高比，避免缩放时比例漂移导致画面抖动
-  const mascotAspectRatio = mascotW / mascotH
-  if (typeof mascotWindow.setAspectRatio === 'function') {
-    mascotWindow.setAspectRatio(mascotAspectRatio)
-  }
-
-  // 参考 open-yachiyo：默认鼠标穿透 + forward mousemove，保持视线追踪
-  if (typeof mascotWindow.setIgnoreMouseEvents === 'function') {
-    mascotWindow.setIgnoreMouseEvents(true, { forward: true })
-  }
-
-  mascotWindow.on('close', (e) => {
-    e.preventDefault()
-    mascotWindow?.hide()
+  mascot.setAspectRatio(width / height)
+  mascot.setIgnoreMouseEvents(true, { forward: true })
+  mascot.on('close', (event) => {
+    if (shutdownComplete) return
+    event.preventDefault()
+    mascot.hide()
+  })
+  mascot.on('closed', () => {
+    if (getMascotWindow() === mascot) setMascotWindow(null)
   })
 
   if (isDev && process.env['ELECTRON_RENDERER_URL']) {
-    const baseUrl = process.env['ELECTRON_RENDERER_URL'].replace(/\/?$/, '/')
-    mascotWindow.loadURL(baseUrl + 'mascot.html')
+    const baseUrl =
+      process.env['ELECTRON_RENDERER_URL'].replace(/\/?$/, '/')
+    void mascot.loadURL(`${baseUrl}mascot.html`)
   } else {
-    mascotWindow.loadFile(join(__dirname, '../renderer/mascot.html'))
+    void mascot.loadFile(join(__dirname, '../renderer/mascot.html'))
+  }
+  return mascot
+}
+
+function createTray(): void {
+  if (tray) return
+
+  const iconPath = isDev
+    ? join(process.cwd(), 'build/tray.png')
+    : join(process.resourcesPath, 'tray.png')
+  const icon = nativeImage.createFromPath(iconPath)
+
+  tray = new Tray(icon)
+  tray.setToolTip('Furina')
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      {
+        label: '打开聊天',
+        click: showMainWindow,
+      },
+      {
+        label: '显示/隐藏桌宠',
+        click: () => {
+          const mascot = getMascotWindow()
+          if (!mascot) return
+          if (mascot.isVisible()) mascot.hide()
+          else mascot.show()
+        },
+      },
+      { type: 'separator' },
+      {
+        label: '退出',
+        click: () => {
+          void requestQuit()
+        },
+      },
+    ]),
+  )
+  tray.on('double-click', showMainWindow)
+}
+
+async function requestQuit(): Promise<void> {
+  if (shutdownStarted) return
+  shutdownStarted = true
+
+  try {
+    await Promise.race([
+      Promise.resolve().then(() => shutdownHook()),
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, SHUTDOWN_TIMEOUT_MS)
+      }),
+    ])
+  } catch (error) {
+    console.warn('[Desktop] Shutdown hook failed:', error)
+  }
+
+  stopGptSovitsServer(true)
+  stopGenieServer(true)
+  shutdownComplete = true
+  app.quit()
+}
+
+function startOptionalTts(): void {
+  const settings = loadSettings()
+  if (!settings.ttsEnabled) return
+
+  try {
+    if (settings.ttsEngine === 'gpt-sovits') {
+      startGptSovitsServer(settings)
+    } else {
+      startGenieServer(settings)
+    }
+  } catch (error) {
+    console.warn('[TTS] Auto-start failed:', error)
   }
 }
 
-app.whenReady().then(() => {
-  createMascotWindow()
-  createWindow()
-  registerAllIpc(mainWindow!, mascotWindow)
-  registerMascotIpc(mascotWindow!)
-  ipcRegistered = true
+if (ownsSingleInstance) {
+  app.whenReady().then(() => {
+    const mascot = createMascotWindow()
+    const main = createMainWindow()
+    createTray()
 
-  // TTS 服务器自动启动
-  const settings = loadSettings()
-  if (settings.ttsEnabled) {
-    if (settings.ttsEngine === 'gpt-sovits') {
-      try { startGptSovitsServer(settings) } catch (err: any) { console.warn('[GPT-SoVITS] Auto-start:', err?.message) }
-    } else {
-      try { startGenieServer(settings) } catch (err: any) { console.warn('[Genie-TTS] Auto-start:', err?.message) }
+    if (!ipcRegistered) {
+      const runtime = registerAllIpc(main, mascot)
+      setDesktopShutdownHook(() => runtime.shutdown())
+      registerMascotIpc(getMascotWindow)
+      ipcRegistered = true
     }
-  }
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createMascotWindow()
-      createWindow()
-      // IPC handler 已注册过，重复注册会抛错；仅重新绑定窗口引用
-      if (!ipcRegistered) {
-        registerAllIpc(mainWindow!, mascotWindow)
-        registerMascotIpc(mascotWindow!)
-        ipcRegistered = true
-      }
-    }
+    startOptionalTts()
+
+    app.on('activate', () => {
+      if (!getMascotWindow()) createMascotWindow()
+      if (!getMainWindow()) createMainWindow()
+      showMainWindow()
+    })
   })
-})
+}
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
+  // Windows stay resident in the tray until the explicit Exit command.
 })
 
-app.on('before-quit', () => {
-  // force=true：同步杀进程树，setTimeout 延迟 kill 在退出后不会触发
-  stopGptSovitsServer(true)
-  stopGenieServer(true)
-  if (mascotWindow) {
-    mascotWindow.removeAllListeners('close')
-    mascotWindow.close()
-    mascotWindow = null
-  }
-  mainWindow = null
+app.on('before-quit', (event) => {
+  if (shutdownComplete) return
+  event.preventDefault()
+  void requestQuit()
+})
+
+app.on('will-quit', () => {
+  tray?.destroy()
+  tray = null
+  setMainWindow(null)
+  setMascotWindow(null)
 })
