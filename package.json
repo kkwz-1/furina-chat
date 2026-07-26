@@ -14,7 +14,8 @@
     "test:compile": "tsc --project tsconfig.test.json",
     "test": "npm run test:compile && node --test \".cache/tests/tests/*.test.js\"",
     "check": "npm run lint && npm run typecheck && npm run test",
-    "build": "npm run check && electron-vite build",
+    "verify:preloads": "node scripts/verify-preload-bundles.mjs",
+    "build": "npm run check && electron-vite build && npm run verify:preloads",
     "preview": "electron-vite preview",
     "checksums": "node scripts/generate-checksums.mjs",
     "package": "npm run build && electron-builder --win --x64 && npm run checksums"

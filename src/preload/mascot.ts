@@ -1,7 +1,20 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC_CHANNELS } from '../shared/types'
 
-const AUDIO_RESET_CHANNEL = 'chat:audio-reset'
+// This preload is intentionally standalone. Electron's sandboxed preload
+// loader supports `require("electron")`, but not local bundle chunks.
+const IPC_CHANNELS = {
+  MASCOT_DRAG: 'mascot:drag',
+  MASCOT_RESIZE: 'mascot:resize',
+  MASCOT_INTERACTIVE: 'mascot:interactive',
+  CHAT_TOKEN: 'chat:token',
+  CHAT_TOOL_START: 'chat:tool-start',
+  CHAT_TOOL_DONE: 'chat:tool-done',
+  CHAT_DONE: 'chat:done',
+  CHAT_ERROR: 'chat:error',
+  CHAT_AUDIO: 'chat:audio',
+  CHAT_AUDIO_DONE: 'chat:audio-done',
+  CHAT_AUDIO_RESET: 'chat:audio-reset',
+} as const
 
 function listen<T>(
   channel: string,
@@ -44,5 +57,5 @@ contextBridge.exposeInMainWorld('api', {
   onAudioDone: (callback: (payload: unknown) => void) =>
     listen(IPC_CHANNELS.CHAT_AUDIO_DONE, callback),
   onAudioReset: (callback: (payload: unknown) => void) =>
-    listen(AUDIO_RESET_CHANNEL, callback),
+    listen(IPC_CHANNELS.CHAT_AUDIO_RESET, callback),
 })

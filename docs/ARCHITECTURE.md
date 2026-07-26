@@ -49,6 +49,8 @@ renderer reducer 拒绝：
 - Live2D/Pixi 及 `unsafe-eval` 只存在于桌宠页面。
 - IPC handler 使用动态 window registry 校验当前 `webContents`，窗口重建后不会信任旧 sender。
 
+Sandboxed preload 必须构建为自包含单文件。`npm run build` 会拒绝任何指向本地 chunk 的 `require` 或 `import`，避免 preload 静默失效后 renderer 空白。
+
 ## Adapter 边界
 
 - AI：固定设置快照与根取消信号，Agent 可恢复错误可退回直接生成；取消错误不可降级。
