@@ -1,40 +1,45 @@
-import type { Message } from '../../shared/types'
+import type {
+  SettingsUpdate,
+  SettingsView,
+} from '../../shared/settings'
+import type {
+  ConversationCommandResult,
+  ConversationSnapshot,
+  ConversationUpdate,
+} from '../../shared/conversation'
+
+type AudioPayload =
+  | Uint8Array
+  | { runId: string; audioData: Uint8Array }
+type AudioResetPayload = { runId?: string }
 
 declare global {
   interface Window {
     /** 缩放拖拽中——Live2DAvatar 感知此标志跳过 renderer.resize() 避免频闪 */
     __mascotResizing?: boolean
     api: {
-      sendMessage: (text: string) => Promise<void>
-      cancelMessage: () => void
-      deleteMessage: (messageId: string, role: string, content: string) => Promise<void>
-      newSession: () => Promise<void>
-      getSettings: () => Promise<{
-        apiKey: string
-        tavilyApiKey: string
-        characterName: string
-        model: string
-        baseURL: string
-        embeddingEnabled: boolean
-        embeddingModel: string
-        embeddingApiKey: string
-        embeddingBaseURL: string
-        vectorWeight: number
-        theme: 'light' | 'dark'
-        ttsEnabled: boolean
-        ttsEngine: 'gpt-sovits' | 'genie'
-        gptSovitsWorkPath: string
-        gptModelPath: string
-        sovitsModelPath: string
-        textLang: string
-        genieTtsWorkPath: string
-        onnxModelDir: string
-        refAudioPath: string
-        promptText: string
-        promptLang: string
-        speedFactor: number
-      }>
-      setSettings: (s: Record<string, unknown>) => Promise<void>
+      send: (text: string) => Promise<ConversationCommandResult>
+      cancel: () => Promise<ConversationCommandResult>
+      switchSession: (
+        sessionId: string,
+      ) => Promise<ConversationCommandResult>
+      newSession: () => Promise<ConversationCommandResult>
+      deleteSession: (
+        sessionId: string,
+      ) => Promise<ConversationCommandResult>
+      deleteMessage: (
+        messageId: string,
+      ) => Promise<ConversationCommandResult>
+      authorizeWebpage: (
+        requestId: string,
+        allowed: boolean,
+      ) => Promise<ConversationCommandResult>
+      getConversationSnapshot: () => Promise<ConversationSnapshot>
+      onConversationUpdate: (
+        cb: (update: ConversationUpdate) => void,
+      ) => () => void
+      getSettings: () => Promise<SettingsView>
+      setSettings: (s: SettingsUpdate) => Promise<SettingsView>
       testConnection: (s: Record<string, unknown>, service: string) => Promise<{ ok: boolean; message: string }>
       getHistoryList: () => Promise<
         Array<{
@@ -45,18 +50,24 @@ declare global {
           updatedAt: number
         }>
       >
-      loadHistory: (id: string) => Promise<{
-        title: string
-        messages: Message[]
-      } | null>
-      deleteHistory: (id: string) => Promise<boolean>
-      onToken: (cb: (token: string) => void) => () => void
+      onToken: (cb: (payload: unknown) => void) => () => void
       onToolStart: (cb: (name: string) => void) => () => void
       onToolDone: (cb: (name: string, result: string) => void) => () => void
-      onDone: (cb: () => void) => () => void
-      onError: (cb: (msg: string) => void) => () => void
-      onAudio: (cb: (audioData: Uint8Array) => void) => () => void
-      onAudioDone: (cb: () => void) => () => void
+      onDone: (
+        cb: (payload?: {
+          runId?: string
+          outcome?: 'completed' | 'cancelled'
+        }) => void,
+      ) => () => void
+      onError: (
+        cb: (payload?: {
+          runId?: string
+          outcome?: 'failed'
+        }) => void,
+      ) => () => void
+      onAudio: (cb: (payload: AudioPayload) => void) => () => void
+      onAudioDone: (cb: (payload?: { runId?: string }) => void) => () => void
+      onAudioReset: (cb: (payload: AudioResetPayload) => void) => () => void
       getAllFacts: () => Promise<
         Array<{
           id: string
@@ -71,6 +82,7 @@ declare global {
         }>
       >
       deleteFact: (id: string) => Promise<boolean>
+      clearAllFacts: () => Promise<boolean>
       minimizeWindow: () => void
       maximizeWindow: () => void
       closeWindow: () => void

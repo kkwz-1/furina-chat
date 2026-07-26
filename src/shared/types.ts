@@ -6,6 +6,7 @@ export interface Message {
   timestamp: number
   toolCalls?: ToolCall[]
   isStreaming?: boolean
+  finishReason?: 'completed' | 'cancelled' | 'failed'
 }
 
 export interface ToolCall {
@@ -81,7 +82,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sovitsModelPath: '',          // 由用户自行配置
   textLang: 'zh',
   genieTtsWorkPath: '',         // 留空则使用系统 Python
-  onnxModelDir: '',             // 留空则自动使用内置模型
+  onnxModelDir: '',             // 由用户自行配置外置 ONNX 模型目录
   refAudioPath: '',             // 留空则自动使用内置参考音频
   promptText: '',               // 由用户自行填写
   promptLang: 'zh',
@@ -93,7 +94,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
 export interface PlanStep {
   id: number
   description: string
-  tool?: 'web_search' | 'fetch_webpage' | null
+  tool?: 'web_search' | 'fetch_webpage' | 'open_webpage' | null
   toolQuery?: string
   dependsOn?: number[]
 }
@@ -113,6 +114,11 @@ export interface StepResult {
 
 // ===== IPC 频道 =====
 export const IPC_CHANNELS = {
+  // ConversationRuntime command/snapshot interface
+  CONVERSATION_EXECUTE: 'conversation:execute',
+  CONVERSATION_SNAPSHOT: 'conversation:snapshot',
+  CONVERSATION_UPDATE: 'conversation:update',
+
   // Renderer -> Main (invoke)
   CHAT_SEND: 'chat:send',
   CHAT_CANCEL: 'chat:cancel',
@@ -126,6 +132,7 @@ export const IPC_CHANNELS = {
   HISTORY_DELETE: 'history:delete',
   MEMORY_LIST: 'memory:list',
   MEMORY_DELETE: 'memory:delete',
+  MEMORY_CLEAR: 'memory:clear',
 
   // Main -> Renderer (send)
   CHAT_TOKEN: 'chat:token',
@@ -137,6 +144,7 @@ export const IPC_CHANNELS = {
   // TTS 音频
   CHAT_AUDIO: 'chat:audio',
   CHAT_AUDIO_DONE: 'chat:audio-done',
+  CHAT_AUDIO_RESET: 'chat:audio-reset',
 
   // 窗口控制
   WINDOW_MINIMIZE: 'window:minimize',

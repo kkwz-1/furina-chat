@@ -1,118 +1,155 @@
 import { create } from 'zustand'
-import type { Message, AIStatus, Expression } from '../../shared/types'
+import type { AIStatus, Expression, Message } from '../../shared/types'
+import type {
+  ConversationCommandResult,
+  ConversationSnapshot,
+  ConversationUpdate,
+  PublicFailure,
+} from '../../shared/conversation'
+import {
+  createConversationClientState,
+  reduceConversationCommandResult,
+  reduceConversationUpdate,
+  type ConversationClientState,
+} from './conversationReducer'
 
-interface ChatState {
-  // 消息
-  messages: Message[]
-  addMessage: (msg: Message) => void
-  setMessages: (msgs: Message[]) => void // 批量设置（切换会话时使用）
-  appendToLastMessage: (token: string) => void
-  finishLastMessage: () => void
-
-  // 状态
-  status: AIStatus
-  setStatus: (status: AIStatus) => void
-
-  // 表情
-  expression: Expression
-  setExpression: (expr: Expression) => void
-
-  // UI
-  isStreaming: boolean
-  setIsStreaming: (v: boolean) => void
-
-  // 设置对话框
-  settingsOpen: boolean
-  setSettingsOpen: (v: boolean) => void
-
-  // 记忆查看器
-  memoryViewerOpen: boolean
-  setMemoryViewerOpen: (v: boolean) => void
-
-  // 角色名称
-  characterName: string
-  setCharacterName: (name: string) => void
-
-  // 主题
-  theme: 'light' | 'dark'
-  setTheme: (t: 'light' | 'dark') => void
-
-  // 删除 & 清空
-  removeMessage: (id: string) => void
-  clearMessages: () => void
+const EMPTY_SNAPSHOT: ConversationSnapshot = {
+  revision: -1,
+  sessionId: '',
+  messages: [],
+  run: null,
+  failure: null,
+  webpageAuthorization: null,
 }
 
-export const useChatStore = create<ChatState>((set) => ({
+interface ChatState {
+  conversation: ConversationClientState
+  messages: Message[]
+  activeSessionId: string
+  failure: PublicFailure | null
+  status: AIStatus
+  expression: Expression
+  isStreaming: boolean
+
+  applyConversationUpdate: (update: ConversationUpdate) => void
+  applyConversationResult: (result: ConversationCommandResult) => void
+  applyConversationSnapshot: (snapshot: ConversationSnapshot) => void
+  removeMessage: (id: string) => void
+  setExpression: (expression: Expression) => void
+
+  settingsOpen: boolean
+  setSettingsOpen: (value: boolean) => void
+  memoryViewerOpen: boolean
+  setMemoryViewerOpen: (value: boolean) => void
+  characterName: string
+  setCharacterName: (name: string) => void
+  theme: 'light' | 'dark'
+  setTheme: (theme: 'light' | 'dark') => void
+}
+
+function statusFor(snapshot: ConversationSnapshot): AIStatus {
+  if (!snapshot.run) return snapshot.failure ? 'error' : 'idle'
+  if (
+    snapshot.run.phase === 'tool'
+    || snapshot.run.phase === 'authorizing'
+  ) {
+    return 'tool_calling'
+  }
+  const assistant = snapshot.messages.find(
+    (message) => message.id === snapshot.run?.assistantMessageId,
+  )
+  return assistant?.content ? 'streaming' : 'sending'
+}
+
+function expressionFor(
+  previous: ConversationSnapshot,
+  next: ConversationSnapshot,
+): Expression {
+  if (next.run?.phase === 'tool' || next.run?.phase === 'authorizing') {
+    return 'thinking'
+  }
+  if (next.run) {
+    const assistant = next.messages.find(
+      (message) => message.id === next.run?.assistantMessageId,
+    )
+    return assistant?.content ? 'talking' : 'thinking'
+  }
+  if (next.failure) return 'confused'
+  if (previous.run && !next.run) {
+    const assistant = next.messages.find(
+      (message) => message.id === previous.run?.assistantMessageId,
+    )
+    return assistant?.finishReason === 'completed' ? 'happy' : 'idle'
+  }
+  return 'idle'
+}
+
+function synchronizedState(
+  current: ChatState,
+  conversation: ConversationClientState,
+): Partial<ChatState> {
+  const snapshot = conversation.snapshot
+  return {
+    conversation,
+    messages: snapshot.messages,
+    activeSessionId: snapshot.sessionId,
+    failure: snapshot.failure,
+    status: statusFor(snapshot),
+    expression: expressionFor(current.conversation.snapshot, snapshot),
+    isStreaming: snapshot.run !== null,
+  }
+}
+
+export const useChatStore = create<ChatState>((set, get) => ({
+  conversation: createConversationClientState(EMPTY_SNAPSHOT),
   messages: [],
+  activeSessionId: '',
+  failure: null,
   status: 'idle',
   expression: 'idle',
   isStreaming: false,
-  settingsOpen: false,
-  memoryViewerOpen: false,
-  characterName: '芙宁娜',
 
-  // === 消息操作 ===
-
-  addMessage: (msg) =>
-    set((state) => ({
-      messages: [...state.messages, msg],
-    })),
-
-  setMessages: (msgs) => set({ messages: msgs }),
-
-  appendToLastMessage: (token) =>
+  applyConversationUpdate: (update) => {
     set((state) => {
-      const msgs = state.messages
-      const last = msgs[msgs.length - 1]
-      if (!last || last.role !== 'assistant') return state
-      return {
-        messages: [
-          ...msgs.slice(0, -1),
-          { ...last, content: last.content + token },
-        ],
-      }
-    }),
-
-  finishLastMessage: () =>
-    set((state) => {
-      const msgs = state.messages
-      const last = msgs[msgs.length - 1]
-      if (!last || last.role !== 'assistant') return state
-      return {
-        messages: [
-          ...msgs.slice(0, -1),
-          { ...last, isStreaming: false },
-        ],
-      }
-    }),
-
-  // === 状态 ===
-
-  setStatus: (status) => set({ status }),
-  setExpression: (expression) => set({ expression }),
-  setIsStreaming: (v) => set({ isStreaming: v }),
-  setSettingsOpen: (v) => set({ settingsOpen: v }),
-  setMemoryViewerOpen: (v) => set({ memoryViewerOpen: v }),
-  setCharacterName: (name) => {
-    set({ characterName: name })
-    window.api.setSettings({ characterName: name }).catch(() => {})
+      const next = reduceConversationUpdate(state.conversation, update)
+      if (next === state.conversation) return state
+      return synchronizedState(state, next)
+    })
   },
+  applyConversationResult: (result) => {
+    set((state) => {
+      const next = reduceConversationCommandResult(
+        state.conversation,
+        result,
+      )
+      if (next === state.conversation) return state
+      return synchronizedState(state, next)
+    })
+  },
+  applyConversationSnapshot: (snapshot) => {
+    get().applyConversationResult({ ok: true, snapshot })
+  },
+  removeMessage: (id) => {
+    void window.api.deleteMessage(id).then((result) => {
+      get().applyConversationResult(result)
+    })
+  },
+  setExpression: (expression) => set({ expression }),
 
+  settingsOpen: false,
+  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  memoryViewerOpen: false,
+  setMemoryViewerOpen: (memoryViewerOpen) =>
+    set({ memoryViewerOpen }),
+  characterName: '芙宁娜',
+  setCharacterName: (characterName) => {
+    set({ characterName })
+    void window.api.setSettings({ characterName })
+  },
   theme: 'dark',
   setTheme: (theme) => {
     set({ theme })
     document.documentElement.classList.toggle('dark', theme === 'dark')
-    // 持久化
-    window.api.setSettings({ theme }).catch(() => {})
+    void window.api.setSettings({ theme })
   },
-
-  // === 删除 & 清空 ===
-
-  removeMessage: (id) =>
-    set((state) => ({
-      messages: state.messages.filter((m) => m.id !== id),
-    })),
-
-  clearMessages: () =>
-    set({ messages: [], status: 'idle', expression: 'idle' }),
 }))

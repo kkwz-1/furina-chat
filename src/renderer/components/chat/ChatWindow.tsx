@@ -3,12 +3,14 @@ import type { Message } from '../../../shared/types'
 import MessageBubble from './MessageBubble'
 import ChatInput from './ChatInput'
 import { useChatStore } from '../../store/chatStore'
+import type { PublicFailure } from '../../../shared/conversation'
 
 interface ChatWindowProps {
   messages: Message[]
   onSend: (text: string) => void
   onCancel: () => void
   isStreaming: boolean
+  failure: PublicFailure | null
 }
 
 const ChatWindow: React.FC<ChatWindowProps> = ({
@@ -16,6 +18,7 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
   onSend,
   onCancel,
   isStreaming,
+  failure,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -72,6 +75,15 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
           >
             回到底部
           </button>
+        </div>
+      )}
+
+      {failure && (
+        <div
+          role="alert"
+          className="mx-4 mb-2 rounded-xl border border-red-500/25 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-300"
+        >
+          {failure.message}
         </div>
       )}
 
