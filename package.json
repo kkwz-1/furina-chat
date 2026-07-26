@@ -1,36 +1,47 @@
 {
   "name": "ai-companion",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "author": "kkwz-1 <1722946393@qq.com>",
   "description": "桌面 AI 虚拟伙伴 - 陪你聊天、帮你搜索",
   "main": "./out/main/index.js",
   "scripts": {
+    "postinstall": "install-electron --no",
     "dev": "electron-vite dev",
     "typecheck:node": "tsc --noEmit --project tsconfig.node.json",
     "typecheck:web": "tsc --noEmit --project tsconfig.web.json",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
-    "build": "npm run typecheck && electron-vite build",
+    "lint": "eslint .",
+    "test:compile": "tsc --project tsconfig.test.json",
+    "test": "npm run test:compile && node --test \".cache/tests/tests/*.test.js\"",
+    "check": "npm run lint && npm run typecheck && npm run test",
+    "build": "npm run check && electron-vite build",
     "preview": "electron-vite preview",
-    "package": "electron-vite build && electron-builder"
+    "checksums": "node scripts/generate-checksums.mjs",
+    "package": "npm run build && electron-builder --win --x64 && npm run checksums"
   },
   "dependencies": {
-    "openai": "^4.73.0",
-    "pixi-live2d-display": "^0.4.0",
-    "pixi.js": "^6.5.10",
-    "zustand": "^5.0.0"
+    "openai": "4.104.0"
   },
   "devDependencies": {
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
-    "@vitejs/plugin-react": "^4.3.0",
-    "autoprefixer": "^10.4.20",
-    "electron": "^33.2.0",
-    "electron-builder": "^25.1.0",
-    "electron-vite": "^2.3.0",
-    "postcss": "^8.4.47",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "tailwindcss": "^3.4.14",
-    "typescript": "^5.6.0"
+    "@eslint/js": "9.39.1",
+    "@types/node": "24.10.1",
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "4.7.0",
+    "autoprefixer": "10.5.0",
+    "electron": "42.7.1",
+    "electron-builder": "25.1.8",
+    "electron-vite": "2.3.0",
+    "eslint": "9.39.1",
+    "pixi-live2d-display": "0.4.0",
+    "pixi.js": "6.5.10",
+    "postcss": "8.5.15",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "tailwindcss": "3.4.19",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.46.4",
+    "zustand": "5.0.14"
   },
   "build": {
     "appId": "com.ai-companion.app",
@@ -50,17 +61,39 @@
       {
         "from": "ref_normal.wav",
         "to": "ref_normal.wav"
+      },
+      {
+        "from": "build/tray.png",
+        "to": "tray.png"
+      },
+      {
+        "from": "docs/TTS.md",
+        "to": "docs/TTS.md"
       }
     ],
     "win": {
+      "icon": "build/icon.ico",
       "target": [
-        "nsis",
-        "portable"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
       ]
     },
     "nsis": {
+      "artifactName": "${productName}-Setup-${version}.${ext}",
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
     },
     "portable": {
       "artifactName": "${productName}-portable-${version}.${ext}"
