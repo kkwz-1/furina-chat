@@ -1,0 +1,25 @@
+# Dependencies and generated outputs
+node_modules/
+out/
+dist/
+.cache/
+coverage/
+test-results/
+
+# Optional local voice models and training assets
+genie-tts-model/
+芙宁娜/
+
+# Local environment and logs
+.env
+.env.*
+!.env.example
+*.log
+*.tmp
+
+# Editor and operating-system files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+.claude/

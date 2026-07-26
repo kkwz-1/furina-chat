@@ -1,0 +1,5 @@
+export { retrieveRelevantFacts } from './retriever'
+export { extractFacts } from './extractor'
+export { getAllFacts, getLastExtractedAt, deleteFact } from './store'
+export { computeEmbeddings, cosineSimilarity, resetEmbeddingClient } from './embedding'
+export type { MemoryFact, MemoryCategory } from './types'
