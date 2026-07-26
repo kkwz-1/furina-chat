@@ -1,5 +1,4 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC_CHANNELS } from '../shared/types'
 import type {
   ConversationCommand,
   ConversationCommandResult,
@@ -10,6 +9,29 @@ import type {
   SettingsUpdate,
   SettingsView,
 } from '../shared/settings'
+
+// Sandboxed Electron preloads cannot require a Rollup-generated sibling
+// chunk. Keep this security boundary self-contained instead of importing the
+// shared runtime object (type-only imports above are erased).
+const IPC_CHANNELS = {
+  CONVERSATION_EXECUTE: 'conversation:execute',
+  CONVERSATION_SNAPSHOT: 'conversation:snapshot',
+  CONVERSATION_UPDATE: 'conversation:update',
+  SETTINGS_GET: 'settings:get',
+  SETTINGS_SET: 'settings:set',
+  SETTINGS_TEST_CONNECTION: 'settings:test-connection',
+  HISTORY_LIST: 'history:list',
+  MEMORY_LIST: 'memory:list',
+  MEMORY_DELETE: 'memory:delete',
+  MEMORY_CLEAR: 'memory:clear',
+  WINDOW_MINIMIZE: 'window:minimize',
+  WINDOW_MAXIMIZE: 'window:maximize',
+  WINDOW_CLOSE: 'window:close',
+  MASCOT_TOGGLE: 'mascot:show',
+  CHAT_AUDIO: 'chat:audio',
+  CHAT_AUDIO_DONE: 'chat:audio-done',
+  CHAT_AUDIO_RESET: 'chat:audio-reset',
+} as const
 
 let commandSequence = 0
 
