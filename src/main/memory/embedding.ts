@@ -8,6 +8,7 @@
 
 import OpenAI from 'openai'
 import { loadSettings } from '../storage/settings'
+import type { AppSettings } from '../../shared/types'
 
 // ===== 缓存的嵌入客户端 =====
 
@@ -15,8 +16,9 @@ let cachedClient: OpenAI | null = null
 let cachedKey = ''
 let cachedURL = ''
 
-export function getEmbeddingClient(): OpenAI | null {
-  const settings = loadSettings()
+export function getEmbeddingClient(
+  settings: AppSettings = loadSettings(),
+): OpenAI | null {
   if (!settings.embeddingEnabled) return null
 
   const key = settings.embeddingApiKey || settings.apiKey
@@ -49,23 +51,28 @@ export function resetEmbeddingClient(): void {
  */
 export async function computeEmbeddings(
   texts: string[],
+  signal?: AbortSignal,
+  settings: AppSettings = loadSettings(),
 ): Promise<number[][]> {
-  const client = getEmbeddingClient()
+  const client = getEmbeddingClient(settings)
   if (!client || texts.length === 0) return texts.map(() => [])
 
-  const settings = loadSettings()
   const model = settings.embeddingModel || 'text-embedding-3-small'
 
   try {
-    const response = await client.embeddings.create({
-      model,
-      input: texts,
-    })
+    const response = await client.embeddings.create(
+      {
+        model,
+        input: texts,
+      },
+      { signal },
+    )
 
     // 按 index 排序，确保输出顺序与输入一致
     const sorted = [...response.data].sort((a, b) => a.index - b.index)
     return sorted.map((d) => d.embedding)
   } catch (err: any) {
+    if (signal?.aborted || err?.name === 'AbortError') throw err
     const msg = err?.message || String(err)
     // 温和降级：不打断用户，只记日志
     if (msg.includes('401') || msg.includes('403')) {

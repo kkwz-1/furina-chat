@@ -1,0 +1,235 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  SecretStore,
+  type SecretCrypto,
+  type StoredSecrets,
+} from '../src/main/storage/secret-store'
+import { SettingsStore } from '../src/main/storage/settings'
+
+const temporaryDirectories: string[] = []
+
+function createTemporaryDirectory(): string {
+  const directory = mkdtempSync(join(tmpdir(), 'furina-settings-'))
+  temporaryDirectories.push(directory)
+  return directory
+}
+
+test.after(() => {
+  for (const directory of temporaryDirectories) {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+function createFakeCrypto(): SecretCrypto {
+  return {
+    isEncryptionAvailable: () => true,
+    encryptString: (plaintext) =>
+      Buffer.from(Buffer.from(plaintext, 'utf8').toString('base64'), 'utf8'),
+    decryptString: (encrypted) =>
+      Buffer.from(encrypted.toString('utf8'), 'base64').toString('utf8'),
+  }
+}
+
+function createUnavailableCrypto(): SecretCrypto {
+  return {
+    isEncryptionAvailable: () => false,
+    encryptString: () => {
+      throw new Error('encryptString must not be called')
+    },
+    decryptString: () => {
+      throw new Error('decryptString must not be called')
+    },
+  }
+}
+
+test('SecretStore persists encrypted secrets and resolves them for main-process callers', () => {
+  const directory = createTemporaryDirectory()
+  const filePath = join(directory, 'secrets.dat')
+  const secrets: StoredSecrets = {
+    apiKey: 'sk-main-secret',
+    tavilyApiKey: 'tvly-search-secret',
+    embeddingApiKey: 'sk-embedding-secret',
+  }
+  const store = new SecretStore({ filePath, crypto: createFakeCrypto() })
+
+  store.save(secrets)
+
+  assert.deepEqual(store.load(), secrets)
+  const persisted = readFileSync(filePath)
+  assert.equal(persisted.includes(Buffer.from('sk-main-secret')), false)
+  assert.equal(persisted.includes(Buffer.from('tvly-search-secret')), false)
+  assert.equal(persisted.includes(Buffer.from('sk-embedding-secret')), false)
+})
+
+test('SettingsStore migrates legacy plaintext only after encrypting it and exposes a sanitized view', () => {
+  const directory = createTemporaryDirectory()
+  const settingsPath = join(directory, 'settings.json')
+  const secretsPath = join(directory, 'secrets.dat')
+  writeFileSync(
+    settingsPath,
+    JSON.stringify({
+      apiKey: 'sk-legacy-main',
+      tavilyApiKey: 'tvly-legacy-search',
+      embeddingApiKey: 'sk-legacy-embedding',
+      characterName: 'Legacy Furina',
+      theme: 'light',
+    }),
+    'utf8',
+  )
+
+  const store = new SettingsStore({
+    settingsPath,
+    secretStore: new SecretStore({
+      filePath: secretsPath,
+      crypto: createFakeCrypto(),
+    }),
+  })
+
+  const view = store.loadView()
+  assert.equal(view.schemaVersion, 2)
+  assert.equal(view.characterName, 'Legacy Furina')
+  assert.equal(view.memoryEnabled, true)
+  assert.equal(view.hasApiKey, true)
+  assert.equal(view.hasTavilyApiKey, true)
+  assert.equal(view.hasEmbeddingApiKey, true)
+  assert.equal('apiKey' in view, false)
+  assert.equal('tavilyApiKey' in view, false)
+  assert.equal('embeddingApiKey' in view, false)
+
+  const resolved = store.loadResolvedSettings()
+  assert.equal(resolved.apiKey, 'sk-legacy-main')
+  assert.equal(resolved.tavilyApiKey, 'tvly-legacy-search')
+  assert.equal(resolved.embeddingApiKey, 'sk-legacy-embedding')
+
+  const persistedSettings = JSON.parse(
+    readFileSync(settingsPath, 'utf8'),
+  ) as Record<string, unknown>
+  assert.equal(persistedSettings.schemaVersion, 2)
+  assert.equal(persistedSettings.memoryEnabled, true)
+  assert.equal('apiKey' in persistedSettings, false)
+  assert.equal('tavilyApiKey' in persistedSettings, false)
+  assert.equal('embeddingApiKey' in persistedSettings, false)
+})
+
+test('SettingsStore leaves legacy plaintext untouched when secure storage is unavailable', () => {
+  const directory = createTemporaryDirectory()
+  const settingsPath = join(directory, 'settings.json')
+  const legacyDocument = JSON.stringify({
+    apiKey: 'sk-must-not-be-lost',
+    characterName: 'Legacy Furina',
+  })
+  writeFileSync(settingsPath, legacyDocument, 'utf8')
+
+  const store = new SettingsStore({
+    settingsPath,
+    secretStore: new SecretStore({
+      filePath: join(directory, 'secrets.dat'),
+      crypto: createUnavailableCrypto(),
+    }),
+  })
+
+  const view = store.loadView()
+  assert.equal(view.securityError?.code, 'SECURE_STORAGE_UNAVAILABLE')
+  assert.equal(view.hasApiKey, true)
+  assert.equal(store.loadResolvedSettings().apiKey, 'sk-must-not-be-lost')
+  assert.equal(readFileSync(settingsPath, 'utf8'), legacyDocument)
+})
+
+test('SettingsStore defaults memory off for a new installation and preserves empty secret inputs', () => {
+  const directory = createTemporaryDirectory()
+  const settingsPath = join(directory, 'settings.json')
+  const secretsPath = join(directory, 'secrets.dat')
+  const store = new SettingsStore({
+    settingsPath,
+    secretStore: new SecretStore({
+      filePath: secretsPath,
+      crypto: createFakeCrypto(),
+    }),
+  })
+
+  assert.equal(store.loadView().memoryEnabled, false)
+
+  const configured = store.save({
+    apiKey: 'sk-configured',
+    memoryEnabled: true,
+  })
+  assert.equal(configured.hasApiKey, true)
+  assert.equal(configured.memoryEnabled, true)
+
+  store.save({ apiKey: '' })
+  assert.equal(store.loadResolvedSettings().apiKey, 'sk-configured')
+
+  const cleared = store.save({ clearApiKey: true })
+  assert.equal(cleared.hasApiKey, false)
+  assert.equal(store.loadResolvedSettings().apiKey, '')
+})
+
+test('SettingsStore retains configured-key indicators when encrypted secrets are temporarily unreadable', () => {
+  const directory = createTemporaryDirectory()
+  const settingsPath = join(directory, 'settings.json')
+  const secretsPath = join(directory, 'secrets.dat')
+  const writableStore = new SettingsStore({
+    settingsPath,
+    secretStore: new SecretStore({
+      filePath: secretsPath,
+      crypto: createFakeCrypto(),
+    }),
+  })
+  writableStore.save({
+    apiKey: 'sk-configured',
+    tavilyApiKey: 'tvly-configured',
+  })
+
+  const unavailableStore = new SettingsStore({
+    settingsPath,
+    secretStore: new SecretStore({
+      filePath: secretsPath,
+      crypto: createUnavailableCrypto(),
+    }),
+  })
+
+  const view = unavailableStore.loadView()
+  assert.equal(view.securityError?.code, 'SECURE_STORAGE_UNAVAILABLE')
+  assert.equal(view.hasApiKey, true)
+  assert.equal(view.hasTavilyApiKey, true)
+  assert.equal(view.hasEmbeddingApiKey, false)
+  assert.equal(unavailableStore.loadResolvedSettings().apiKey, '')
+})
+
+test('SettingsStore blocks writes when v2 key indicators exist but secrets.dat is missing', () => {
+  const directory = createTemporaryDirectory()
+  const settingsPath = join(directory, 'settings.json')
+  const original = JSON.stringify({
+    schemaVersion: 2,
+    hasApiKey: true,
+    hasTavilyApiKey: false,
+    hasEmbeddingApiKey: false,
+    characterName: 'Furina',
+    theme: 'dark',
+  })
+  writeFileSync(settingsPath, original, 'utf8')
+  const store = new SettingsStore({
+    settingsPath,
+    secretStore: new SecretStore({
+      filePath: join(directory, 'secrets.dat'),
+      crypto: createFakeCrypto(),
+    }),
+  })
+
+  const view = store.loadView()
+  assert.equal(view.hasApiKey, true)
+  assert.equal(view.securityError?.code, 'SECRET_DECRYPT_FAILED')
+
+  const afterSave = store.save({ theme: 'light' })
+  assert.equal(afterSave.securityError?.code, 'SECRET_DECRYPT_FAILED')
+  assert.equal(readFileSync(settingsPath, 'utf8'), original)
+})

@@ -1,39 +1,21 @@
 import type { Message } from '../../shared/types'
 import { app } from 'electron'
-import * as fs from 'fs'
-import * as path from 'path'
-import { APP_DATA_DIR, HISTORY_DIR, MAX_HISTORY_MESSAGES } from '../../shared/constants'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import {
+  APP_DATA_DIR,
+  HISTORY_DIR,
+  MAX_HISTORY_MESSAGES,
+} from '../../shared/constants'
 
 const SESSION_ID_RE = /^chat_\d+_[a-z0-9]+$/i
+const MAX_SESSION_FILE_BYTES = 8 * 1024 * 1024
 
-function getHistoryDir(): string {
-  const userDataPath = app.getPath('userData')
-  const dir = path.join(userDataPath, APP_DATA_DIR, HISTORY_DIR)
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true })
-  }
-  return dir
-}
-
-export function isValidSessionId(sessionId: string): boolean {
-  return typeof sessionId === 'string' && SESSION_ID_RE.test(sessionId)
-}
-
-function getSessionPath(sessionId: string): string {
-  if (!isValidSessionId(sessionId)) {
-    throw new Error('Invalid session id')
-  }
-
-  const dir = getHistoryDir()
-  const filePath = path.resolve(dir, `${sessionId}.json`)
-  const normalizedDir = path.resolve(dir).toLowerCase()
-  const normalizedFile = filePath.toLowerCase()
-
-  if (!normalizedFile.startsWith(normalizedDir + path.sep)) {
-    throw new Error('Invalid session path')
-  }
-
-  return filePath
+export interface StoredSession {
+  title: string
+  messages: Message[]
+  createdAt: number
+  updatedAt: number
 }
 
 export interface SessionSummary {
@@ -44,44 +26,155 @@ export interface SessionSummary {
   updatedAt: number
 }
 
-export function listSessions(): SessionSummary[] {
-  const dir = getHistoryDir()
-  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'))
-  const sessions: SessionSummary[] = []
-
-  for (const file of files) {
-    const filePath = path.join(dir, file)
-    try {
-      const id = path.basename(file, '.json')
-      if (!isValidSessionId(id)) continue
-
-      const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'))
-      const messages: Message[] = data.messages || []
-      sessions.push({
-        id,
-        title: data.title || '新对话',
-        messageCount: messages.length,
-        createdAt: data.createdAt || 0,
-        updatedAt: data.updatedAt || 0,
-      })
-    } catch {
-      // skip corrupted files
-    }
-  }
-
-  return sessions.sort((a, b) => b.updatedAt - a.updatedAt)
+export interface HistoryStoreOptions {
+  directory: string
+  now?: () => number
+  maxMessages?: number
 }
 
-export function loadSession(sessionId: string): { title: string; messages: Message[]; createdAt?: number; updatedAt?: number } | null {
-  try {
-    const filePath = getSessionPath(sessionId)
-    if (fs.existsSync(filePath)) {
-      return JSON.parse(fs.readFileSync(filePath, 'utf-8'))
-    }
-  } catch (err) {
-    console.error('Failed to load session:', err)
+export class HistoryStore {
+  private readonly directory: string
+  private readonly now: () => number
+  private readonly maxMessages: number
+
+  constructor(options: HistoryStoreOptions) {
+    this.directory = path.resolve(options.directory)
+    this.now = options.now ?? Date.now
+    this.maxMessages = options.maxMessages ?? MAX_HISTORY_MESSAGES
   }
-  return null
+
+  list(): SessionSummary[] {
+    this.ensureDirectory()
+    const sessions: SessionSummary[] = []
+    for (const filename of fs.readdirSync(this.directory)) {
+      if (!filename.endsWith('.json')) continue
+      const id = path.basename(filename, '.json')
+      if (!isValidSessionId(id)) continue
+      const document = this.load(id)
+      if (!document) continue
+      sessions.push({
+        id,
+        title: document.title,
+        messageCount: document.messages.length,
+        createdAt: document.createdAt,
+        updatedAt: document.updatedAt,
+      })
+    }
+    return sessions.sort((left, right) => right.updatedAt - left.updatedAt)
+  }
+
+  load(sessionId: string): StoredSession | null {
+    const filePath = this.sessionPath(sessionId)
+    if (!fs.existsSync(filePath)) return null
+    try {
+      const stat = fs.statSync(filePath)
+      if (stat.size > MAX_SESSION_FILE_BYTES) {
+        throw new Error('Session file is too large')
+      }
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown
+      return normalizeSession(parsed)
+    } catch {
+      this.preserveCorrupted(filePath)
+      return null
+    }
+  }
+
+  save(sessionId: string, document: StoredSession): void {
+    const filePath = this.sessionPath(sessionId)
+    const normalized: StoredSession = {
+      title: document.title || titleFromMessages(document.messages),
+      messages: document.messages
+        .slice(-this.maxMessages)
+        .map(cloneMessage),
+      createdAt: document.createdAt || this.now(),
+      updatedAt: document.updatedAt || this.now(),
+    }
+    this.atomicWrite(filePath, normalized)
+  }
+
+  delete(sessionId: string): boolean {
+    const filePath = this.sessionPath(sessionId)
+    if (!fs.existsSync(filePath)) return false
+    fs.unlinkSync(filePath)
+    return true
+  }
+
+  private sessionPath(sessionId: string): string {
+    if (!isValidSessionId(sessionId)) {
+      throw new Error('Invalid session id')
+    }
+    this.ensureDirectory()
+    const filePath = path.resolve(this.directory, `${sessionId}.json`)
+    const relative = path.relative(this.directory, filePath)
+    if (
+      !relative
+      || relative.startsWith('..')
+      || path.isAbsolute(relative)
+    ) {
+      throw new Error('Invalid session path')
+    }
+    return filePath
+  }
+
+  private ensureDirectory(): void {
+    fs.mkdirSync(this.directory, { recursive: true })
+  }
+
+  private atomicWrite(filePath: string, document: StoredSession): void {
+    const temporaryPath =
+      `${filePath}.${process.pid}.${this.now()}.tmp`
+    try {
+      fs.writeFileSync(
+        temporaryPath,
+        JSON.stringify(document, null, 2),
+        'utf8',
+      )
+      fs.renameSync(temporaryPath, filePath)
+    } catch (error) {
+      try {
+        fs.unlinkSync(temporaryPath)
+      } catch {
+        // The temporary file may not exist.
+      }
+      throw error
+    }
+  }
+
+  private preserveCorrupted(filePath: string): void {
+    const recoveryPath = `${filePath}.corrupt-${this.now()}`
+    try {
+      fs.copyFileSync(filePath, recoveryPath, fs.constants.COPYFILE_EXCL)
+    } catch {
+      // Never overwrite the damaged source or an existing recovery copy.
+    }
+  }
+}
+
+let defaultStore: HistoryStore | null = null
+
+function getDefaultStore(): HistoryStore {
+  if (!defaultStore) {
+    defaultStore = new HistoryStore({
+      directory: path.join(
+        app.getPath('userData'),
+        APP_DATA_DIR,
+        HISTORY_DIR,
+      ),
+    })
+  }
+  return defaultStore
+}
+
+export function isValidSessionId(sessionId: string): boolean {
+  return typeof sessionId === 'string' && SESSION_ID_RE.test(sessionId)
+}
+
+export function listSessions(): SessionSummary[] {
+  return getDefaultStore().list()
+}
+
+export function loadSession(sessionId: string): StoredSession | null {
+  return getDefaultStore().load(sessionId)
 }
 
 export function saveSession(
@@ -89,34 +182,78 @@ export function saveSession(
   title: string,
   messages: Message[],
 ): void {
-  try {
-    const filePath = getSessionPath(sessionId)
-    const existing = loadSession(sessionId)
-    const trimmed = messages.slice(-MAX_HISTORY_MESSAGES)
-    const data = {
-      title,
-      messages: trimmed,
-      createdAt: existing?.createdAt || Date.now(),
-      updatedAt: Date.now(),
-    }
-    // 原子写入：先写临时文件再 rename，防止中途崩溃导致会话 JSON 截断损坏
-    const tmpPath = filePath + '.tmp'
-    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8')
-    fs.renameSync(tmpPath, filePath)
-  } catch (err) {
-    console.error('Failed to save session:', err)
-  }
+  const existing = getDefaultStore().load(sessionId)
+  getDefaultStore().save(sessionId, {
+    title,
+    messages,
+    createdAt: existing?.createdAt ?? Date.now(),
+    updatedAt: Date.now(),
+  })
+}
+
+export function saveSessionDocument(
+  sessionId: string,
+  document: StoredSession,
+): void {
+  getDefaultStore().save(sessionId, document)
 }
 
 export function deleteSession(sessionId: string): boolean {
-  try {
-    const filePath = getSessionPath(sessionId)
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath)
-      return true
-    }
-  } catch (err) {
-    console.error('Failed to delete session:', err)
+  return getDefaultStore().delete(sessionId)
+}
+
+function normalizeSession(value: unknown): StoredSession {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Session must be an object')
   }
-  return false
+  const raw = value as Record<string, unknown>
+  const messages = Array.isArray(raw.messages)
+    ? raw.messages.filter(isMessage).map(cloneMessage)
+    : []
+  return {
+    title:
+      typeof raw.title === 'string' && raw.title
+        ? raw.title
+        : titleFromMessages(messages),
+    messages,
+    createdAt:
+      typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
+        ? raw.createdAt
+        : 0,
+    updatedAt:
+      typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
+        ? raw.updatedAt
+        : 0,
+  }
+}
+
+function isMessage(value: unknown): value is Message {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const raw = value as Partial<Message>
+  return (
+    typeof raw.id === 'string'
+    && (
+      raw.role === 'user'
+      || raw.role === 'assistant'
+      || raw.role === 'system'
+      || raw.role === 'tool'
+    )
+    && typeof raw.content === 'string'
+    && typeof raw.timestamp === 'number'
+  )
+}
+
+function cloneMessage(message: Message): Message {
+  return {
+    ...message,
+    toolCalls: message.toolCalls?.map((tool) => ({
+      ...tool,
+      arguments: { ...tool.arguments },
+    })),
+  }
+}
+
+function titleFromMessages(messages: readonly Message[]): string {
+  const firstUser = messages.find((message) => message.role === 'user')
+  return firstUser?.content.trim().slice(0, 30) || '新对话'
 }

@@ -1,124 +1,272 @@
 import { loadSettings } from '../storage/settings'
 import { getOrCreateClient } from '../ai/client'
-import { upsertFacts } from './store'
-import { computeEmbeddings } from './embedding'
 import { cleanJsonResponse } from '../utils/text'
+import { computeEmbeddings } from './embedding'
+import {
+  getExtractionState,
+  recordExtractionAttempt,
+  upsertFacts,
+  type IncomingMemoryFact,
+} from './store'
 import type { MemoryFact } from './types'
 
+const MIN_NEW_USER_TURNS = 5
+const MIN_ATTEMPT_INTERVAL_MS = 2 * 60 * 1_000
+
+export interface MemoryExtractionMessage {
+  id?: string
+  role: string
+  content: string
+}
+
+export interface MemoryExtractionSettings {
+  memoryEnabled?: boolean
+  apiKey: string
+  model: string
+  embeddingEnabled: boolean
+}
+
+export interface MemoryExtractorDependencies {
+  getSettings(): MemoryExtractionSettings
+  getExtractionState(): {
+    lastAttemptAt: number
+    lastMessageCount: number
+    lastMessageMarker?: string | null
+  }
+  recordExtractionAttempt(
+    messageCount: number,
+    messageMarker?: string,
+  ): void
+  generate(
+    prompt: string,
+    model: string,
+    signal?: AbortSignal,
+  ): Promise<string>
+  embed(texts: string[], signal?: AbortSignal): Promise<number[][]>
+  upsertFacts(facts: IncomingMemoryFact[]): MemoryFact[]
+  now?: () => number
+}
+
+export interface MemoryExtractor {
+  extractFacts(
+    messages: MemoryExtractionMessage[],
+    signal?: AbortSignal,
+  ): Promise<MemoryFact[]>
+}
+
 /**
- * 从对话中异步提取用户记忆
- * 非阻塞，失败不影响主流程
+ * Extraction attempts are gated before the model seam. Recording the attempt
+ * before generation ensures empty and failed extractions are throttled too.
  */
-export async function extractFacts(
-  messages: Array<{ role: string; content: string }>,
-): Promise<MemoryFact[]> {
-  const settings = loadSettings()
-  if (!settings.apiKey) return []
+export function createMemoryExtractor(
+  dependencies: MemoryExtractorDependencies,
+): MemoryExtractor {
+  const now = dependencies.now ?? Date.now
 
-  const recent = messages.slice(-8)
-  const client = getOrCreateClient()
+  return {
+    async extractFacts(messages, signal) {
+      const settings = dependencies.getSettings()
+      if (settings.memoryEnabled === false || !settings.apiKey) return []
 
-  // 快速检查：跳过只有短消息的对话
-  const totalText = recent
-    .map((m) => m.content)
-    .join('')
-    .trim()
-  if (totalText.length < 30) return []
+      const userMessages = messages.filter(({ role }) => role === 'user')
+      const state = dependencies.getExtractionState()
+      const newTurns = countNewUserTurns(userMessages, state)
+      if (newTurns < MIN_NEW_USER_TURNS) return []
+      if (
+        state.lastAttemptAt > 0 &&
+        now() - state.lastAttemptAt < MIN_ATTEMPT_INTERVAL_MS
+      ) {
+        return []
+      }
 
-  const prompt = `从对话中提取关于"用户"的可长期记忆的事实。
+      const recent = messages.slice(-12)
+      const totalText = recent
+        .map(({ content }) => content)
+        .join('')
+        .trim()
+      if (totalText.length < 30) return []
 
-规则：
-1. 只提取关于用户的（不是关于AI的）
-2. 每条事实简短（≤20字），例如"用户喜欢吃火锅""用户是程序员"
-3. 不提取临时性信息（"用户今天有点困"）
-4. category: identity/preference/habit/relationship/event/opinion/goal/other
-5. importance: 1-10，越高越重要、越持久
-6. 无值得记忆的内容时返回 []
-
-返回纯 JSON 数组：
-[{"content":"...","category":"...","importance":7,"source":"..."}]
-
-对话：
-${recent.map((m) => `${m.role === 'user' ? '用户' : 'AI'}: ${m.content}`).join('\n')}`
-
-  try {
-    const response = await client.chat.completions.create({
-      model: settings.model,
-      messages: [
-        {
-          role: 'system',
-          content: '你是记忆提取器。只返回纯 JSON 数组，不要其他内容。',
-        },
-        { role: 'user', content: prompt },
-      ],
-      temperature: 0.3,
-      max_tokens: 1024,
-    })
-
-    const text = response.choices[0]?.message?.content?.trim() || '[]'
-    const items = JSON.parse(cleanJsonResponse(text)) as Array<{
-      content: string
-      category: string
-      importance: number
-      source: string
-    }>
-
-    // 过滤 + 规范化
-    const valid = items.filter(
-      (item) =>
-        item.content &&
-        item.content.length >= 2 &&
-        item.content.length <= 40,
-    )
-
-    if (valid.length === 0) return []
-
-    // 计算嵌入向量（如果启用了语义记忆）
-    let embeddings: number[][] = []
-    if (settings.embeddingEnabled) {
-      const contents = valid.map((item) => item.content)
-      embeddings = await computeEmbeddings(contents)
-    }
-
-    // 批量写入（一次文件 I/O）
-    const facts = upsertFacts(
-      valid.map((item, i) => ({
-        content: item.content.slice(0, 40),
-        category: isValidCategory(item.category)
-          ? item.category
-          : 'other',
-        importance: clamp(item.importance || 5, 1, 10),
-        source: item.source || '',
-        embedding:
-          embeddings[i] && embeddings[i].length > 0
-            ? embeddings[i]
-            : undefined,
-      })),
-    )
-
-    return facts
-  } catch (err: any) {
-    // 区分真正的错误和空结果
-    if (
-      err instanceof SyntaxError ||
-      err?.message?.includes('JSON')
-    ) {
-      console.warn(
-        '[Memory] JSON parse failed (model may have returned non-JSON)',
+      throwIfAborted(signal)
+      const lastUserMessage = userMessages.at(-1)
+      dependencies.recordExtractionAttempt(
+        userMessages.length,
+        lastUserMessage?.id,
       )
-    } else {
-      console.error(
-        '[Memory] Extraction failed:',
-        err?.message || err,
-      )
-    }
-    return []
+
+      try {
+        const responseText = await dependencies.generate(
+          buildPrompt(recent),
+          settings.model,
+          signal,
+        )
+        throwIfAborted(signal)
+        const parsed = JSON.parse(cleanJsonResponse(responseText)) as unknown
+        if (!Array.isArray(parsed)) return []
+
+        const valid = parsed
+          .map(normalizeGeneratedFact)
+          .filter(
+            (fact): fact is Omit<IncomingMemoryFact, 'embedding'> =>
+              fact !== null,
+          )
+        if (valid.length === 0) return []
+
+        let embeddings: number[][] = []
+        if (settings.embeddingEnabled) {
+          embeddings = await dependencies.embed(
+            valid.map(({ content }) => content),
+            signal,
+          )
+          throwIfAborted(signal)
+        }
+
+        return dependencies.upsertFacts(
+          valid.map((fact, index) => ({
+            ...fact,
+            embedding: embeddings[index]?.length
+              ? embeddings[index]
+              : undefined,
+          })),
+        )
+      } catch (error) {
+        if (signal?.aborted || isAbortError(error)) {
+          throw asAbortError(signal?.reason ?? error)
+        }
+        if (
+          error instanceof SyntaxError ||
+          (error instanceof Error && error.message.includes('JSON'))
+        ) {
+          console.warn('[Memory] Model returned invalid JSON')
+        } else {
+          console.error('[Memory] Extraction failed')
+        }
+        return []
+      }
+    },
   }
 }
 
-// ===== 工具函数 =====
+const defaultExtractor = createMemoryExtractor({
+  getSettings: loadSettings,
+  getExtractionState,
+  recordExtractionAttempt,
+  generate: async (prompt, model, signal) => {
+    const client = getOrCreateClient()
+    const response = await client.chat.completions.create(
+      {
+        model,
+        messages: [
+          {
+            role: 'system',
+            content: '你是记忆提取器。只返回 JSON 数组，不要输出其他内容。',
+          },
+          { role: 'user', content: prompt },
+        ],
+        temperature: 0.3,
+        max_tokens: 1_024,
+      },
+      { signal },
+    )
+    return response.choices[0]?.message?.content?.trim() || '[]'
+  },
+  embed: computeEmbeddings,
+  upsertFacts,
+})
 
-const VALID_CATEGORIES = new Set([
+export async function extractFacts(
+  messages: MemoryExtractionMessage[],
+  signal?: AbortSignal,
+): Promise<MemoryFact[]> {
+  return defaultExtractor.extractFacts(messages, signal)
+}
+
+function countNewUserTurns(
+  userMessages: MemoryExtractionMessage[],
+  state: {
+    lastMessageCount: number
+    lastMessageMarker?: string | null
+  },
+): number {
+  if (state.lastMessageMarker) {
+    const markerIndex = userMessages.findIndex(
+      ({ id }) => id === state.lastMessageMarker,
+    )
+    // A missing marker means a new or truncated session; all visible turns are
+    // new relative to the previous extraction position.
+    return markerIndex === -1
+      ? userMessages.length
+      : userMessages.length - markerIndex - 1
+  }
+  return Math.max(0, userMessages.length - state.lastMessageCount)
+}
+
+function buildPrompt(messages: MemoryExtractionMessage[]): string {
+  const conversation = messages
+    .map(
+      ({ role, content }) =>
+        `${role === 'user' ? '用户' : 'AI'}：${content}`,
+    )
+    .join('\n')
+  return `从以下对话中提取关于用户、且值得长期记忆的事实。
+规则：
+1. 只提取关于用户的事实，不提取关于 AI 的内容。
+2. 每条事实不超过 40 个字符。
+3. 不提取只在当下有效的临时信息。
+4. category 只能是 identity/preference/habit/relationship/event/opinion/goal/other。
+5. importance 是 1 到 10 的整数。
+6. 没有值得记忆的内容时返回 []。
+
+只返回 JSON 数组，例如：
+[{"content":"用户喜欢咖啡","category":"preference","importance":7,"source":"用户说喜欢咖啡"}]
+
+对话：
+${conversation}`
+}
+
+function normalizeGeneratedFact(
+  value: unknown,
+): Omit<IncomingMemoryFact, 'embedding'> | null {
+  if (
+    !isRecord(value) ||
+    typeof value.content !== 'string' ||
+    value.content.trim().length < 2
+  ) {
+    return null
+  }
+  const content = value.content.trim().slice(0, 40)
+  const category = isValidCategory(value.category)
+    ? value.category
+    : 'other'
+  const numericImportance =
+    typeof value.importance === 'number' &&
+    Number.isFinite(value.importance)
+      ? value.importance
+      : 5
+  return {
+    content,
+    category,
+    importance: clamp(Math.round(numericImportance), 1, 10),
+    source:
+      typeof value.source === 'string'
+        ? value.source.trim().slice(0, 200)
+        : '',
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isValidCategory(
+  value: unknown,
+): value is MemoryFact['category'] {
+  return (
+    typeof value === 'string' &&
+    VALID_CATEGORIES.has(value as MemoryFact['category'])
+  )
+}
+
+const VALID_CATEGORIES = new Set<MemoryFact['category']>([
   'identity',
   'preference',
   'habit',
@@ -129,12 +277,21 @@ const VALID_CATEGORIES = new Set([
   'other',
 ])
 
-function isValidCategory(
-  c: string,
-): c is MemoryFact['category'] {
-  return VALID_CATEGORIES.has(c)
+function clamp(value: number, minimum: number, maximum: number): number {
+  return Math.max(minimum, Math.min(maximum, value))
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value))
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw asAbortError(signal.reason)
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError'
+}
+
+function asAbortError(reason?: unknown): Error {
+  if (reason instanceof Error && reason.name === 'AbortError') return reason
+  const error = new Error('The operation was aborted', { cause: reason })
+  error.name = 'AbortError'
+  return error
 }

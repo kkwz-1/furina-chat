@@ -1,206 +1,405 @@
 import { app } from 'electron'
-import * as fs from 'fs'
-import * as path from 'path'
-import type { MemoryFact, MemoryStore } from './types'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
 import { APP_DATA_DIR } from '../../shared/constants'
+import type {
+  MemoryExtractionState,
+  MemoryFact,
+  MemoryStore as MemoryStoreDocument,
+} from './types'
 
 const MEMORY_FILE = 'memory.json'
 const MAX_FACTS = 500
-
-// ===== 路径 =====
-
-function getMemoryPath(): string {
-  const dir = path.join(app.getPath('userData'), APP_DATA_DIR)
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-  return path.join(dir, MEMORY_FILE)
-}
-
-// ===== 文件读写 =====
-
-// 文件大小上限（约 10MB），防止异常或损坏文件撑爆内存
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024
 
-// 上次 load 遇到 IO 错误时为 true：禁止 save 用空 store 覆盖无法读取的原文件
-let loadFailed = false
-
-function load(): MemoryStore {
-  let rawText: string
-  try {
-    const p = getMemoryPath()
-    if (!fs.existsSync(p)) {
-      loadFailed = false
-      return { version: 2, facts: [], lastExtractedAt: 0 }
-    }
-    const stat = fs.statSync(p)
-    if (stat.size > MAX_FILE_SIZE_BYTES) {
-      console.warn(`[MemoryStore] File too large (${stat.size} bytes), starting fresh`)
-      loadFailed = false
-      return { version: 2, facts: [], lastExtractedAt: 0 }
-    }
-    rawText = fs.readFileSync(p, 'utf-8')
-  } catch (err) {
-    // IO 错误（权限/磁盘满等）：标记失败，避免后续 save 用空 store 覆盖原文件
-    console.error('[MemoryStore] Failed to read memory file:', err)
-    loadFailed = true
-    return { version: 2, facts: [], lastExtractedAt: 0 }
-  }
-
-  try {
-    const raw = JSON.parse(rawText)
-    loadFailed = false
-    // v1 → v2 迁移：旧 facts 没有 embedding 字段
-    if (raw.version === 1) {
-      const facts = Array.isArray((raw as any).facts) ? (raw as any).facts : []
-      return {
-        version: 2,
-        facts: facts.map((f: any) => ({
-          ...f,
-          embedding: undefined as number[] | undefined,
-        })),
-        lastExtractedAt: (raw as any).lastExtractedAt || 0,
-      }
-    }
-    // v2：校验结构，避免损坏文件炸调用方
-    if (!raw || !Array.isArray(raw.facts)) {
-      console.warn('[MemoryStore] Invalid store structure, starting fresh')
-      return { version: 2, facts: [], lastExtractedAt: 0 }
-    }
-    return raw as MemoryStore
-  } catch {
-    // JSON 解析失败：文件已损坏，无法恢复，重新开始（允许 save 覆盖损坏文件）
-    console.warn('[MemoryStore] memory.json is corrupted, starting fresh')
-    loadFailed = false
-    return { version: 2, facts: [], lastExtractedAt: 0 }
-  }
+export interface IncomingMemoryFact {
+  content: string
+  category: MemoryFact['category']
+  importance: number
+  source: string
+  embedding?: number[]
 }
 
-function save(store: MemoryStore): void {
-  // 上次读取失败时拒绝写入：否则空 store 会覆盖无法读取的原文件，永久丢记忆
-  if (loadFailed) {
-    console.warn('[MemoryStore] Skipped save: last load failed (would overwrite unreadable file)')
-    return
-  }
-  const filePath = getMemoryPath()
-  const tmpPath = filePath + '.tmp'
-  // 原子写入：先写临时文件，再 rename，防止中途崩溃导致文件损坏丢失全部记忆
-  fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf-8')
-  fs.renameSync(tmpPath, filePath)
+export interface MemoryStoreModule {
+  upsertFacts(incoming: IncomingMemoryFact[]): MemoryFact[]
+  markRetrieved(factIds: string[]): void
+  getAllFacts(): MemoryFact[]
+  getLastExtractedAt(): number
+  getExtractionState(): MemoryExtractionState
+  recordExtractionAttempt(messageCount: number, messageMarker?: string): void
+  deleteFact(id: string): boolean
+  clearAll(): void
 }
 
-// ===== 公共 API =====
+export interface MemoryStoreOptions {
+  filePath: string
+  now?: () => number
+  createId?: () => string
+}
 
-/** 批量添加或更新记忆（按 content 去重） */
-export function upsertFacts(
-  incoming: Array<{
-    content: string
-    category: MemoryFact['category']
-    importance: number
-    source: string
-    embedding?: number[]
-  }>,
-): MemoryFact[] {
-  if (incoming.length === 0) return []
+/**
+ * File-backed memory module. The file path, clock and ID adapter form the seam
+ * used by both production and tests; migration, corruption recovery, pruning
+ * and atomic writes remain hidden inside the module.
+ */
+export function createMemoryStore(
+  options: MemoryStoreOptions,
+): MemoryStoreModule {
+  const now = options.now ?? Date.now
+  const createId =
+    options.createId ??
+    (() => `mem_${now()}_${Math.random().toString(36).slice(2, 8)}`)
+  let readFailure = false
 
-  const store = load()
-  const now = Date.now()
-  const results: MemoryFact[] = []
+  function emptyDocument(): MemoryStoreDocument {
+    return {
+      version: 3,
+      facts: [],
+      lastExtractedAt: 0,
+      lastExtractionAttemptAt: 0,
+      lastExtractionMessageCount: 0,
+      lastExtractionMessageMarker: null,
+    }
+  }
 
-  for (const item of incoming) {
-    const existing = store.facts.find((f) => f.content === item.content)
-    if (existing) {
-      // 只更新重要性（取最高）、来源和分类，不覆盖原始创建时间
-      existing.importance = Math.max(existing.importance, item.importance)
-      existing.source = item.source || existing.source
-      existing.category = item.category
-      // 重新提取时更新嵌入（内容可能更精确了）
-      if (item.embedding && item.embedding.length > 0) {
-        existing.embedding = item.embedding
+  function load(): MemoryStoreDocument {
+    if (!fs.existsSync(options.filePath)) {
+      readFailure = false
+      return emptyDocument()
+    }
+
+    let rawText: string
+    try {
+      const stat = fs.statSync(options.filePath)
+      if (stat.size > MAX_FILE_SIZE_BYTES) {
+        preserveCorruptedFile(options.filePath, now())
+        readFailure = false
+        return emptyDocument()
       }
-      results.push(existing)
-    } else {
-      const fact: MemoryFact = {
-        id: generateId(),
-        content: item.content,
-        category: item.category,
-        importance: item.importance,
-        createdAt: now,
-        lastRetrievedAt: 0,
-        retrieveCount: 0,
-        source: item.source,
-        embedding:
-          item.embedding && item.embedding.length > 0
-            ? item.embedding
+      rawText = fs.readFileSync(options.filePath, 'utf8')
+    } catch (error) {
+      console.error('[MemoryStore] Failed to read memory file:', error)
+      readFailure = true
+      return emptyDocument()
+    }
+
+    try {
+      const raw = JSON.parse(rawText) as unknown
+      const migrated = migrateDocument(raw)
+      if (!migrated) throw new Error('Invalid memory store structure')
+      readFailure = false
+      return migrated
+    } catch {
+      try {
+        preserveCorruptedFile(options.filePath, now())
+        readFailure = false
+      } catch (error) {
+        console.error(
+          '[MemoryStore] Failed to preserve corrupted memory file:',
+          error,
+        )
+        readFailure = true
+      }
+      return emptyDocument()
+    }
+  }
+
+  function save(document: MemoryStoreDocument): void {
+    if (readFailure) {
+      console.warn(
+        '[MemoryStore] Skipped save because the existing file could not be read',
+      )
+      return
+    }
+    const directory = path.dirname(options.filePath)
+    fs.mkdirSync(directory, { recursive: true })
+    const temporaryPath = `${options.filePath}.tmp`
+    fs.writeFileSync(
+      temporaryPath,
+      JSON.stringify(document, null, 2),
+      'utf8',
+    )
+    fs.renameSync(temporaryPath, options.filePath)
+  }
+
+  return {
+    upsertFacts(incoming) {
+      if (incoming.length === 0) return []
+      const document = load()
+      const timestamp = now()
+      const results: MemoryFact[] = []
+
+      for (const item of incoming) {
+        const existing = document.facts.find(
+          (fact) => fact.content === item.content,
+        )
+        if (existing) {
+          existing.importance = Math.max(
+            existing.importance,
+            clamp(item.importance, 1, 10),
+          )
+          existing.source = item.source || existing.source
+          existing.category = item.category
+          if (item.embedding?.length) {
+            existing.embedding = [...item.embedding]
+          }
+          results.push(existing)
+          continue
+        }
+
+        const fact: MemoryFact = {
+          id: createId(),
+          content: item.content,
+          category: item.category,
+          importance: clamp(item.importance, 1, 10),
+          createdAt: timestamp,
+          lastRetrievedAt: 0,
+          retrieveCount: 0,
+          source: item.source,
+          embedding: item.embedding?.length
+            ? [...item.embedding]
             : undefined,
+        }
+        document.facts.push(fact)
+        results.push(fact)
       }
-      store.facts.push(fact)
-      results.push(fact)
-    }
+
+      document.lastExtractedAt = timestamp
+      pruneIfNeeded(document)
+      save(document)
+      return results
+    },
+
+    markRetrieved(factIds) {
+      if (factIds.length === 0) return
+      const document = load()
+      const ids = new Set(factIds)
+      const timestamp = now()
+      let changed = false
+      for (const fact of document.facts) {
+        if (!ids.has(fact.id)) continue
+        fact.lastRetrievedAt = timestamp
+        fact.retrieveCount++
+        changed = true
+      }
+      if (changed) save(document)
+    },
+
+    getAllFacts() {
+      return load().facts
+    },
+
+    getLastExtractedAt() {
+      const document = load()
+      return Math.max(
+        document.lastExtractedAt,
+        document.lastExtractionAttemptAt,
+      )
+    },
+
+    getExtractionState() {
+      const document = load()
+      return {
+        lastAttemptAt: document.lastExtractionAttemptAt,
+        lastMessageCount: document.lastExtractionMessageCount,
+        lastMessageMarker: document.lastExtractionMessageMarker,
+      }
+    },
+
+    recordExtractionAttempt(messageCount, messageMarker) {
+      const document = load()
+      document.lastExtractionAttemptAt = now()
+      document.lastExtractionMessageCount = Math.max(
+        0,
+        Math.floor(messageCount),
+      )
+      document.lastExtractionMessageMarker = messageMarker || null
+      save(document)
+    },
+
+    deleteFact(id) {
+      const document = load()
+      const index = document.facts.findIndex((fact) => fact.id === id)
+      if (index === -1) return false
+      document.facts.splice(index, 1)
+      save(document)
+      return true
+    },
+
+    clearAll() {
+      save(emptyDocument())
+    },
+  }
+}
+
+function migrateDocument(raw: unknown): MemoryStoreDocument | null {
+  if (!isRecord(raw) || !Array.isArray(raw.facts)) return null
+  const version = raw.version === undefined ? 1 : raw.version
+  if (typeof version !== 'number' || ![1, 2, 3].includes(version)) {
+    return null
   }
 
-  store.lastExtractedAt = now
-  pruneIfNeeded(store)
-  try { save(store) } catch (err) { console.error('[MemoryStore] Failed to save upsertFacts:', err) }
-  return results
-}
-
-/** 标记记忆被检索（批量） */
-export function markRetrieved(factIds: string[]): void {
-  if (factIds.length === 0) return
-  const store = load()
-  const now = Date.now()
-  const idSet = new Set(factIds)
-  let changed = false
-
-  for (const f of store.facts) {
-    if (idSet.has(f.id)) {
-      f.lastRetrievedAt = now
-      f.retrieveCount++
-      changed = true
-    }
+  const normalizedFacts = raw.facts.map(normalizeFact)
+  if (normalizedFacts.some((fact) => fact === null)) return null
+  const facts = normalizedFacts as MemoryFact[]
+  return {
+    version: 3,
+    facts,
+    lastExtractedAt: nonNegativeNumber(raw.lastExtractedAt),
+    lastExtractionAttemptAt: nonNegativeNumber(
+      raw.lastExtractionAttemptAt,
+    ),
+    lastExtractionMessageCount: nonNegativeNumber(
+      raw.lastExtractionMessageCount,
+    ),
+    lastExtractionMessageMarker:
+      typeof raw.lastExtractionMessageMarker === 'string'
+        ? raw.lastExtractionMessageMarker
+        : null,
   }
-  if (!changed) return
-  try { save(store) } catch (err) { console.error('[MemoryStore] Failed to save markRetrieved:', err) }
 }
 
-/** 获取所有记忆 */
-export function getAllFacts(): MemoryFact[] {
-  return load().facts
+function normalizeFact(value: unknown): MemoryFact | null {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== 'string' ||
+    typeof value.content !== 'string' ||
+    !isMemoryCategory(value.category)
+  ) {
+    return null
+  }
+  return {
+    id: value.id,
+    content: value.content,
+    category: value.category,
+    importance: clamp(numberOr(value.importance, 5), 1, 10),
+    createdAt: nonNegativeNumber(value.createdAt),
+    lastRetrievedAt: nonNegativeNumber(value.lastRetrievedAt),
+    retrieveCount: nonNegativeNumber(value.retrieveCount),
+    source: typeof value.source === 'string' ? value.source : '',
+    embedding:
+      Array.isArray(value.embedding) &&
+      value.embedding.every(
+        (coordinate) =>
+          typeof coordinate === 'number' && Number.isFinite(coordinate),
+      )
+        ? [...value.embedding]
+        : undefined,
+  }
 }
 
-/** 获取上次提取时间 */
-export function getLastExtractedAt(): number {
-  return load().lastExtractedAt
+function preserveCorruptedFile(filePath: string, timestamp: number): void {
+  if (!fs.existsSync(filePath)) return
+  const extension = path.extname(filePath)
+  const base = filePath.slice(0, filePath.length - extension.length)
+  let backupPath = `${base}.corrupt-${Math.floor(timestamp)}${extension}`
+  let suffix = 1
+  while (fs.existsSync(backupPath)) {
+    backupPath = `${base}.corrupt-${Math.floor(timestamp)}-${suffix++}${extension}`
+  }
+  fs.renameSync(filePath, backupPath)
 }
 
-/** 删除单条记忆 */
-export function deleteFact(id: string): boolean {
-  const store = load()
-  const idx = store.facts.findIndex((f) => f.id === id)
-  if (idx === -1) return false
-  store.facts.splice(idx, 1)
-  try { save(store) } catch (err) { console.error('[MemoryStore] Failed to save deleteFact:', err) }
-  return true
-}
-
-// ===== 内部 =====
-
-function generateId(): string {
-  return `mem_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-}
-
-function pruneIfNeeded(store: MemoryStore): void {
-  if (store.facts.length <= MAX_FACTS) return
-
-  const removed = store.facts.length - MAX_FACTS
-  console.warn(`[MemoryStore] Pruning ${removed} low-score facts (total: ${store.facts.length}, max: ${MAX_FACTS})`)
-
-  // 算分后按索引删掉得分最低的若干条，不重排其余事实，保留创建顺序
-  // importance 主导（×10 = 10~100），检索次数封顶 10 避免旧数据失衡，嵌入 +2 轻微保护
-  const scored = store.facts.map((f, i) => ({
-    i,
-    score: f.importance * 10 + Math.min(f.retrieveCount, 10) + (f.embedding ? 2 : 0),
+function pruneIfNeeded(document: MemoryStoreDocument): void {
+  if (document.facts.length <= MAX_FACTS) return
+  const removeCount = document.facts.length - MAX_FACTS
+  const ranked = document.facts.map((fact, index) => ({
+    index,
+    score:
+      fact.importance * 10 +
+      Math.min(fact.retrieveCount, 10) +
+      (fact.embedding ? 2 : 0),
   }))
-  scored.sort((a, b) => a.score - b.score)
-  const toRemove = new Set(scored.slice(0, removed).map((s) => s.i))
-  store.facts = store.facts.filter((_, i) => !toRemove.has(i))
+  ranked.sort((left, right) => left.score - right.score)
+  const removed = new Set(
+    ranked.slice(0, removeCount).map(({ index }) => index),
+  )
+  document.facts = document.facts.filter(
+    (_fact, index) => !removed.has(index),
+  )
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function numberOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? value
+    : fallback
+}
+
+function nonNegativeNumber(value: unknown): number {
+  return Math.max(0, numberOr(value, 0))
+}
+
+function clamp(value: number, minimum: number, maximum: number): number {
+  return Math.max(minimum, Math.min(maximum, value))
+}
+
+function isMemoryCategory(
+  value: unknown,
+): value is MemoryFact['category'] {
+  return (
+    typeof value === 'string' &&
+    MEMORY_CATEGORIES.has(value as MemoryFact['category'])
+  )
+}
+
+const MEMORY_CATEGORIES = new Set<MemoryFact['category']>([
+  'identity',
+  'preference',
+  'habit',
+  'relationship',
+  'event',
+  'opinion',
+  'goal',
+  'other',
+])
+
+let defaultStore: MemoryStoreModule | null = null
+
+function getDefaultStore(): MemoryStoreModule {
+  if (!defaultStore) {
+    const directory = path.join(app.getPath('userData'), APP_DATA_DIR)
+    defaultStore = createMemoryStore({
+      filePath: path.join(directory, MEMORY_FILE),
+    })
+  }
+  return defaultStore
+}
+
+export function upsertFacts(incoming: IncomingMemoryFact[]): MemoryFact[] {
+  return getDefaultStore().upsertFacts(incoming)
+}
+
+export function markRetrieved(factIds: string[]): void {
+  getDefaultStore().markRetrieved(factIds)
+}
+
+export function getAllFacts(): MemoryFact[] {
+  return getDefaultStore().getAllFacts()
+}
+
+export function getLastExtractedAt(): number {
+  return getDefaultStore().getLastExtractedAt()
+}
+
+export function getExtractionState(): MemoryExtractionState {
+  return getDefaultStore().getExtractionState()
+}
+
+export function recordExtractionAttempt(
+  messageCount: number,
+  messageMarker?: string,
+): void {
+  getDefaultStore().recordExtractionAttempt(messageCount, messageMarker)
+}
+
+export function deleteFact(id: string): boolean {
+  return getDefaultStore().deleteFact(id)
+}
+
+export function clearAllFacts(): void {
+  getDefaultStore().clearAll()
 }

@@ -1,122 +1,467 @@
-import { ipcMain } from 'electron'
+import {
+  ipcMain,
+  type BrowserWindow,
+  type IpcMainInvokeEvent,
+} from 'electron'
 import OpenAI from 'openai'
+import type { SettingsUpdate } from '../../shared/settings'
 import { IPC_CHANNELS } from '../../shared/types'
-import { loadSettings, saveSettings } from '../storage/settings'
-import { listSessions, loadSession, deleteSession } from '../storage/history'
-import { getAllFacts, deleteFact } from '../memory'
+import {
+  loadResolvedSettings,
+  loadSettingsView,
+  saveSettings,
+} from '../storage/settings'
+import {
+  isValidSessionId,
+  listSessions,
+  loadSession,
+} from '../storage/history'
+import { clearAllFacts, getAllFacts, deleteFact } from '../memory'
 import { checkGenieServerHealth } from '../ai/genie-tts'
 import { checkGptSovitsHealth } from '../ai/gpt-sovits-tts'
-import { getSessionId, newSession, setConversationSession } from './chat.ipc'
+import { getConversationRuntime } from './chat.ipc'
+import { isTrustedMainFrameSender } from './trust'
 
-export function registerStorageIpc(): void {
-  ipcMain.handle(IPC_CHANNELS.SETTINGS_GET, () => {
-    return loadSettings()
+const MAX_SETTING_STRING_LENGTH = 32_768
+const MAX_PROMPT_LENGTH = 8_000
+
+type MainWindowSource =
+  | BrowserWindow
+  | (() => BrowserWindow | null)
+
+export function registerStorageIpc(
+  mainWindowSource?: MainWindowSource,
+): void {
+  ipcMain.handle(IPC_CHANNELS.SETTINGS_GET, (event) => {
+    assertTrustedMainRenderer(event, mainWindowSource)
+    return loadSettingsView()
   })
 
-  ipcMain.handle(IPC_CHANNELS.SETTINGS_SET, (_event, settings: Record<string, unknown>) => {
-    return saveSettings(settings as any)
+  ipcMain.handle(IPC_CHANNELS.SETTINGS_SET, (event, input: unknown) => {
+    assertTrustedMainRenderer(event, mainWindowSource)
+    return saveSettings(parseSettingsUpdate(input))
   })
 
   ipcMain.handle(
     IPC_CHANNELS.SETTINGS_TEST_CONNECTION,
-    async (_event, s: Record<string, unknown>, service: string) => {
-      // 单服务测试：'chat' | 'tavily' | 'embedding'
+    async (
+      event,
+      input: unknown,
+      requestedService: unknown,
+    ) => {
+      assertTrustedMainRenderer(event, mainWindowSource)
+      const service = parseService(requestedService)
+      const supplied = parseConnectionSettings(input)
+      const saved = loadResolvedSettings()
+      const settings = {
+        ...saved,
+        ...supplied,
+        apiKey: nonEmptyString(supplied.apiKey) || saved.apiKey,
+        tavilyApiKey:
+          nonEmptyString(supplied.tavilyApiKey) ||
+          saved.tavilyApiKey,
+        embeddingApiKey:
+          nonEmptyString(supplied.embeddingApiKey) ||
+          saved.embeddingApiKey,
+      }
+
       try {
         if (service === 'chat') {
-          const key = (s.apiKey || '') as string
-          const url = (s.baseURL || 'https://api.deepseek.com/v1') as string
-          const model = (s.model || 'deepseek-v4-pro') as string
-          if (!key) return { ok: false, message: '未填写 API Key' }
+          if (!settings.apiKey) {
+            return { ok: false, message: '尚未配置 API Key' }
+          }
 
-          const client = new OpenAI({ apiKey: key, baseURL: url, timeout: 10000 })
+          const client = new OpenAI({
+            apiKey: settings.apiKey,
+            baseURL: settings.baseURL,
+            timeout: 10_000,
+          })
           const start = Date.now()
           await client.chat.completions.create({
-            model, messages: [{ role: 'user' as const, content: 'hi' }],
-            max_tokens: 1, temperature: 0,
+            model: settings.model,
+            messages: [{ role: 'user', content: 'hi' }],
+            max_tokens: 1,
+            temperature: 0,
           })
-          return { ok: true, message: `连接成功 (${Date.now() - start}ms)` }
+          return {
+            ok: true,
+            message: `连接成功 (${Date.now() - start}ms)`,
+          }
         }
 
         if (service === 'tavily') {
-          const tavilyKey = (s.tavilyApiKey || '') as string
-          if (!tavilyKey) return { ok: false, message: '未填写 Tavily API Key' }
+          if (!settings.tavilyApiKey) {
+            return {
+              ok: false,
+              message: '尚未配置 Tavily API Key',
+            }
+          }
 
           const start = Date.now()
-          const res = await fetch('https://api.tavily.com/search', {
+          const response = await fetch('https://api.tavily.com/search', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tavilyKey}` },
-            body: JSON.stringify({ query: 'test', max_results: 1, search_depth: 'basic' }),
-            signal: AbortSignal.timeout(8000),
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${settings.tavilyApiKey}`,
+            },
+            body: JSON.stringify({
+              query: 'test',
+              max_results: 1,
+              search_depth: 'basic',
+            }),
+            signal: AbortSignal.timeout(8_000),
           })
-          if (res.ok) return { ok: true, message: `连接成功 (${Date.now() - start}ms)` }
-          if (res.status === 401 || res.status === 403) return { ok: false, message: 'Key 无效' }
-          return { ok: false, message: `HTTP ${res.status}` }
+          if (response.ok) {
+            return {
+              ok: true,
+              message: `连接成功 (${Date.now() - start}ms)`,
+            }
+          }
+          if (response.status === 401 || response.status === 403) {
+            return { ok: false, message: 'Key 无效' }
+          }
+          return { ok: false, message: '搜索服务连接失败' }
         }
 
         if (service === 'embedding') {
-          const embKey = ((s.embeddingApiKey || s.apiKey || '') as string)
-          const embURL = ((s.embeddingBaseURL || s.baseURL || '') as string)
-          const embModel = ((s.embeddingModel || 'text-embedding-3-small') as string)
-          if (!embKey) return { ok: false, message: '未填写嵌入 API Key' }
-          if (!embURL) return { ok: false, message: '未填写嵌入 API 地址' }
-
-          const embClient = new OpenAI({ apiKey: embKey, baseURL: embURL, timeout: 10000 })
-          const start = Date.now()
-          await embClient.embeddings.create({ model: embModel, input: '测试' })
-          return { ok: true, message: `连接成功 (${Date.now() - start}ms)` }
-        }
-
-        if (service === 'tts') {
-          const start = Date.now()
-          const engine = (s.ttsEngine || 'gpt-sovits') as string
-          // 优先测试用户配置的引擎
-          if (engine === 'genie') {
-            if (await checkGenieServerHealth()) return { ok: true, message: `Genie-TTS 连接成功 (${Date.now() - start}ms)` }
-            if (await checkGptSovitsHealth()) return { ok: true, message: `GPT-SoVITS 连接成功 (${Date.now() - start}ms)` }
-          } else {
-            if (await checkGptSovitsHealth()) return { ok: true, message: `GPT-SoVITS 连接成功 (${Date.now() - start}ms)` }
-            if (await checkGenieServerHealth()) return { ok: true, message: `Genie-TTS 连接成功 (${Date.now() - start}ms)` }
+          const embeddingKey =
+            settings.embeddingApiKey || settings.apiKey
+          const embeddingURL =
+            settings.embeddingBaseURL || settings.baseURL
+          if (!embeddingKey) {
+            return {
+              ok: false,
+              message: '尚未配置嵌入 API Key',
+            }
           }
-          return { ok: false, message: '无法连接 TTS 服务' }
+          if (!embeddingURL) {
+            return {
+              ok: false,
+              message: '尚未配置嵌入 API 地址',
+            }
+          }
+
+          const client = new OpenAI({
+            apiKey: embeddingKey,
+            baseURL: embeddingURL,
+            timeout: 10_000,
+          })
+          const start = Date.now()
+          await client.embeddings.create({
+            model: settings.embeddingModel,
+            input: '测试',
+          })
+          return {
+            ok: true,
+            message: `连接成功 (${Date.now() - start}ms)`,
+          }
         }
 
-        return { ok: false, message: '未知服务类型' }
-      } catch (err: any) {
-        const msg = err?.message || String(err)
-        if (err?.status === 401 || msg.includes('401')) return { ok: false, message: 'Key 无效' }
-        if (err?.status === 404 || msg.includes('404')) return { ok: false, message: '模型不存在或端点错误' }
-        if (msg.includes('timeout') || msg.includes('ETIMEDOUT') || msg.includes('ECONNREFUSED') || msg.includes('ENOTFOUND') || err?.name === 'TimeoutError')
-          return { ok: false, message: '连接超时，请检查地址' }
-        return { ok: false, message: msg.slice(0, 100) }
+        const start = Date.now()
+        if (settings.ttsEngine === 'genie') {
+          if (await checkGenieServerHealth()) {
+            return {
+              ok: true,
+              message: `Genie-TTS 连接成功 (${Date.now() - start}ms)`,
+            }
+          }
+          if (await checkGptSovitsHealth()) {
+            return {
+              ok: true,
+              message: `GPT-SoVITS 连接成功 (${Date.now() - start}ms)`,
+            }
+          }
+        } else {
+          if (await checkGptSovitsHealth()) {
+            return {
+              ok: true,
+              message: `GPT-SoVITS 连接成功 (${Date.now() - start}ms)`,
+            }
+          }
+          if (await checkGenieServerHealth()) {
+            return {
+              ok: true,
+              message: `Genie-TTS 连接成功 (${Date.now() - start}ms)`,
+            }
+          }
+        }
+        return { ok: false, message: '无法连接 TTS 服务' }
+      } catch (error: unknown) {
+        return connectionFailure(error)
       }
     },
   )
 
-  ipcMain.handle(IPC_CHANNELS.HISTORY_LIST, () => {
+  ipcMain.handle(IPC_CHANNELS.HISTORY_LIST, (event) => {
+    assertTrustedMainRenderer(event, mainWindowSource)
     return listSessions()
   })
 
-  ipcMain.handle(IPC_CHANNELS.HISTORY_LOAD, (_event, id: string) => {
-    const data = loadSession(id)
-    if (data) {
-      setConversationSession(id, data.messages)
-    }
-    return data
-  })
+  ipcMain.handle(
+    IPC_CHANNELS.HISTORY_LOAD,
+    async (event, sessionId: unknown) => {
+      assertTrustedMainRenderer(event, mainWindowSource)
+      if (
+        typeof sessionId !== 'string'
+        || !isValidSessionId(sessionId)
+      ) {
+        throw new Error('INVALID_HISTORY_REQUEST')
+      }
+      const data = loadSession(sessionId)
+      if (!data) return null
+      const result = await getConversationRuntime().execute({
+        type: 'switchSession',
+        commandId: createCommandId(),
+        sessionId,
+      })
+      return result.ok
+        ? { ...data, messages: result.snapshot.messages }
+        : null
+    },
+  )
 
-  ipcMain.handle(IPC_CHANNELS.HISTORY_DELETE, (_event, id: string) => {
-    const result = deleteSession(id)
-    if (result && id === getSessionId()) {
-      newSession()
-    }
-    return result
-  })
+  ipcMain.handle(
+    IPC_CHANNELS.HISTORY_DELETE,
+    async (event, sessionId: unknown) => {
+      assertTrustedMainRenderer(event, mainWindowSource)
+      if (
+        typeof sessionId !== 'string'
+        || !isValidSessionId(sessionId)
+      ) {
+        throw new Error('INVALID_HISTORY_REQUEST')
+      }
+      const result = await getConversationRuntime().execute({
+        type: 'deleteSession',
+        commandId: createCommandId(),
+        sessionId,
+      })
+      return result.ok
+    },
+  )
 
-  ipcMain.handle(IPC_CHANNELS.MEMORY_LIST, () => {
+  ipcMain.handle(IPC_CHANNELS.MEMORY_LIST, (event) => {
+    assertTrustedMainRenderer(event, mainWindowSource)
     return getAllFacts()
   })
 
-  ipcMain.handle(IPC_CHANNELS.MEMORY_DELETE, (_event, id: string) => {
-    return deleteFact(id)
+  ipcMain.handle(
+    IPC_CHANNELS.MEMORY_DELETE,
+    (event, memoryId: unknown) => {
+      assertTrustedMainRenderer(event, mainWindowSource)
+      if (
+        typeof memoryId !== 'string' ||
+        memoryId.length > 128 ||
+        !/^mem_[a-z0-9_]+$/i.test(memoryId)
+      ) {
+        throw new Error('INVALID_MEMORY_REQUEST')
+      }
+      return deleteFact(memoryId)
+    },
+  )
+
+  ipcMain.handle(IPC_CHANNELS.MEMORY_CLEAR, (event) => {
+    assertTrustedMainRenderer(event, mainWindowSource)
+    clearAllFacts()
+    return true
   })
+}
+
+function createCommandId(): string {
+  return `command_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+}
+
+function assertTrustedMainRenderer(
+  event: IpcMainInvokeEvent,
+  mainWindowSource?: MainWindowSource,
+): void {
+  const mainWindow =
+    typeof mainWindowSource === 'function'
+      ? mainWindowSource()
+      : mainWindowSource
+  if (mainWindowSource !== undefined) {
+    if (
+      !mainWindow
+      || mainWindow.isDestroyed()
+      || !isTrustedMainFrameSender(event, mainWindow.webContents)
+    ) {
+      throw new Error('FORBIDDEN_IPC_SENDER')
+    }
+    return
+  }
+
+  if (event.senderFrame !== event.sender.mainFrame) {
+    throw new Error('FORBIDDEN_IPC_SENDER')
+  }
+
+  const senderURL = event.senderFrame?.url
+  if (!senderURL) throw new Error('FORBIDDEN_IPC_SENDER')
+  try {
+    const parsed = new URL(senderURL)
+    const isMainFile =
+      parsed.protocol === 'file:' &&
+      parsed.pathname.toLowerCase().endsWith('/index.html')
+    const isDevelopmentMain =
+      (parsed.protocol === 'http:' ||
+        parsed.protocol === 'https:') &&
+      !parsed.pathname.toLowerCase().endsWith('/mascot.html')
+    if (isMainFile || isDevelopmentMain) return
+  } catch {
+    // Fall through to the fixed public error below.
+  }
+  throw new Error('FORBIDDEN_IPC_SENDER')
+}
+
+function parseSettingsUpdate(input: unknown): SettingsUpdate {
+  if (!isRecord(input)) throw new Error('INVALID_SETTINGS')
+  const output: Record<string, unknown> = {}
+  const stringKeys = [
+    'apiKey',
+    'tavilyApiKey',
+    'characterName',
+    'model',
+    'baseURL',
+    'embeddingModel',
+    'embeddingApiKey',
+    'embeddingBaseURL',
+    'gptSovitsWorkPath',
+    'gptModelPath',
+    'sovitsModelPath',
+    'textLang',
+    'genieTtsWorkPath',
+    'onnxModelDir',
+    'refAudioPath',
+    'promptText',
+    'promptLang',
+  ] as const
+  const booleanKeys = [
+    'embeddingEnabled',
+    'memoryEnabled',
+    'ttsEnabled',
+    'clearApiKey',
+    'clearTavilyApiKey',
+    'clearEmbeddingApiKey',
+  ] as const
+
+  for (const key of stringKeys) {
+    if (!Object.prototype.hasOwnProperty.call(input, key)) continue
+    const value = input[key]
+    const limit =
+      key === 'promptText'
+        ? MAX_PROMPT_LENGTH
+        : MAX_SETTING_STRING_LENGTH
+    if (typeof value !== 'string' || value.length > limit) {
+      throw new Error('INVALID_SETTINGS')
+    }
+    output[key] = value
+  }
+  for (const key of booleanKeys) {
+    if (!Object.prototype.hasOwnProperty.call(input, key)) continue
+    if (typeof input[key] !== 'boolean') {
+      throw new Error('INVALID_SETTINGS')
+    }
+    output[key] = input[key]
+  }
+
+  for (const key of ['vectorWeight', 'speedFactor'] as const) {
+    if (!Object.prototype.hasOwnProperty.call(input, key)) continue
+    const value = input[key]
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new Error('INVALID_SETTINGS')
+    }
+    output[key] = value
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, 'theme')) {
+    if (input.theme !== 'light' && input.theme !== 'dark') {
+      throw new Error('INVALID_SETTINGS')
+    }
+    output.theme = input.theme
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'ttsEngine')) {
+    if (
+      input.ttsEngine !== 'gpt-sovits' &&
+      input.ttsEngine !== 'genie'
+    ) {
+      throw new Error('INVALID_SETTINGS')
+    }
+    output.ttsEngine = input.ttsEngine
+  }
+
+  return output as SettingsUpdate
+}
+
+function parseConnectionSettings(
+  input: unknown,
+): Record<string, unknown> {
+  if (!isRecord(input)) throw new Error('INVALID_SETTINGS')
+  const update = parseSettingsUpdate(input) as Record<string, unknown>
+  return update
+}
+
+function parseService(
+  service: unknown,
+): 'chat' | 'tavily' | 'embedding' | 'tts' {
+  if (
+    service === 'chat' ||
+    service === 'tavily' ||
+    service === 'embedding' ||
+    service === 'tts'
+  ) {
+    return service
+  }
+  throw new Error('INVALID_SERVICE')
+}
+
+function nonEmptyString(value: unknown): string {
+  return typeof value === 'string' && value.trim()
+    ? value.trim()
+    : ''
+}
+
+function connectionFailure(
+  error: unknown,
+): { ok: false; message: string } {
+  const candidate = error as {
+    status?: unknown
+    name?: unknown
+    message?: unknown
+  }
+  const message =
+    typeof candidate?.message === 'string'
+      ? candidate.message
+      : ''
+  if (
+    candidate?.status === 401 ||
+    candidate?.status === 403 ||
+    message.includes('401') ||
+    message.includes('403')
+  ) {
+    return { ok: false, message: 'Key 无效' }
+  }
+  if (
+    candidate?.status === 404 ||
+    message.includes('404')
+  ) {
+    return {
+      ok: false,
+      message: '模型不存在或服务地址错误',
+    }
+  }
+  if (
+    candidate?.name === 'TimeoutError' ||
+    /timeout|ETIMEDOUT|ECONNREFUSED|ENOTFOUND/i.test(message)
+  ) {
+    return {
+      ok: false,
+      message: '连接超时，请检查服务地址与网络',
+    }
+  }
+  return {
+    ok: false,
+    message: '连接失败，请检查配置与服务状态',
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
