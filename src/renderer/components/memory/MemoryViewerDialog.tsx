@@ -50,6 +50,12 @@ const MemoryViewerDialog: React.FC<Props> = ({ isOpen, onClose }) => {
     }
   }
 
+  const handleClearAll = async () => {
+    if (!window.confirm('确定清空全部长期记忆？此操作无法撤销。')) return
+    await window.api.clearAllFacts()
+    setFacts([])
+  }
+
   if (!isOpen) return null
 
   const hasEmbeddings = facts.some((f) => f.embedding && f.embedding.length > 0)
@@ -145,15 +151,30 @@ const MemoryViewerDialog: React.FC<Props> = ({ isOpen, onClose }) => {
 
         {/* Footer */}
         <div className="px-5 py-2.5 border-t border-surface-200 dark:border-surface-700/50 bg-surface-50 dark:bg-surface-800/30 flex items-center justify-between">
-          <span className="text-[10px] text-surface-400 dark:text-surface-600">
-            {facts.length > 0
-              ? hasEmbeddings ? `${facts.filter((f) => f.embedding?.length).length} 条已向量化` : '启用语义记忆后可向量化'
-              : '暂无记忆'}
-          </span>
-          <button onClick={onClose}
-            className="px-4 py-1.5 rounded-lg text-xs font-medium bg-surface-100 dark:bg-surface-700/50 border border-surface-200 dark:border-surface-600/30 text-surface-700 dark:text-surface-300 hover:bg-surface-200 dark:hover:bg-surface-600/50 transition-colors">
-            关闭
-          </button>
+          <div>
+            <p className="text-[10px] text-surface-400 dark:text-surface-600">
+              {facts.length > 0
+                ? hasEmbeddings ? `${facts.filter((f) => f.embedding?.length).length} 条已向量化` : '启用语义记忆后可向量化'
+                : '暂无记忆'}
+            </p>
+            <p className="text-[10px] text-surface-400 dark:text-surface-600">
+              历史与长期记忆以本地明文 JSON 保存
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {facts.length > 0 && (
+              <button
+                onClick={() => void handleClearAll()}
+                className="px-3 py-1.5 rounded-lg text-xs text-red-500 border border-red-500/25 hover:bg-red-500/10 transition-colors"
+              >
+                清空全部
+              </button>
+            )}
+            <button onClick={onClose}
+              className="px-4 py-1.5 rounded-lg text-xs font-medium bg-surface-100 dark:bg-surface-700/50 border border-surface-200 dark:border-surface-600/30 text-surface-700 dark:text-surface-300 hover:bg-surface-200 dark:hover:bg-surface-600/50 transition-colors">
+              关闭
+            </button>
+          </div>
         </div>
       </div>
     </div>

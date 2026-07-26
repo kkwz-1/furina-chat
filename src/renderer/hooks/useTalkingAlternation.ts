@@ -2,53 +2,55 @@ import { useEffect, useRef } from 'react'
 import type { Expression } from '../../shared/types'
 
 /**
- * Streaming 时在 'talking' 和 'thinking' 之间交替切换表情
- * 使用递归 setTimeout 确保每次间隔重新随机（2-5 秒）
- * 当 isStreaming 变为 false 时自动切回 'idle'
+ * Alternates mascot expressions while a reply streams.
  *
- * 复用于主窗口 Avatar 和桌面精灵 Mascot
- *
- * @param getExpression - 获取当前表情的函数，用于在重置前检查是否已被 onDone/onError 等设置为其他表情
+ * Callback refs keep the timer tied only to the streaming lifecycle: renderer
+ * re-renders cannot restart it or leave a callback closing over stale state.
  */
 export function useTalkingAlternation(
   isStreaming: boolean,
-  setExpression: (expr: Expression) => void,
+  setExpression: (expression: Expression) => void,
   getExpression: () => Expression,
 ): void {
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const setExpressionRef = useRef(setExpression)
+  const getExpressionRef = useRef(getExpression)
 
-  // 安全切回 idle：仅当表情仍是 talking/thinking（本 hook 设置的状态）时才重置，
-  // 避免覆盖 onDone 设置的 happy 或 onError 设置的 confused
-  const safeSetIdle = () => {
-    const current = getExpression()
-    if (current === 'talking' || current === 'thinking') {
-      setExpression('idle')
-    }
-  }
+  setExpressionRef.current = setExpression
+  getExpressionRef.current = getExpression
 
   useEffect(() => {
-    if (isStreaming) {
-      let isTalking = true
-      const tick = () => {
-        isTalking = !isTalking
-        setExpression(isTalking ? 'talking' : 'thinking')
-        timerRef.current = setTimeout(tick, 2000 + Math.random() * 3000)
-      }
-      timerRef.current = setTimeout(tick, 2000 + Math.random() * 3000)
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let disposed = false
+    let nextIsTalking = false
 
-      return () => {
-        if (timerRef.current) {
-          clearTimeout(timerRef.current)
-          timerRef.current = null
-        }
-        safeSetIdle()
+    const restoreIdle = () => {
+      const current = getExpressionRef.current()
+      if (current === 'talking' || current === 'thinking') {
+        setExpressionRef.current('idle')
       }
-    } else {
-      if (timerRef.current) {
-        clearTimeout(timerRef.current)
-        timerRef.current = null
-      }
-      safeSetIdle()
     }
-  }, [isStreaming, setExpression, getExpression])
+
+    if (!isStreaming) {
+      restoreIdle()
+      return
+    }
+
+    const schedule = () => {
+      timer = setTimeout(() => {
+        if (disposed) return
+        setExpressionRef.current(
+          nextIsTalking ? 'talking' : 'thinking',
+        )
+        nextIsTalking = !nextIsTalking
+        schedule()
+      }, 2_000 + Math.random() * 3_000)
+    }
+    schedule()
+
+    return () => {
+      disposed = true
+      if (timer) clearTimeout(timer)
+      restoreIdle()
+    }
+  }, [isStreaming])
 }

@@ -1,61 +1,149 @@
-import { BrowserWindow, ipcMain } from 'electron'
+import { BrowserWindow, ipcMain, type IpcMainEvent } from 'electron'
 import { IPC_CHANNELS } from '../../shared/types'
+import { isTrustedMainFrameSender } from './trust'
 
-// ===== 拖动状态 =====
-// renderer 发原始 screenX/Y，主进程计算 delta
-const dragStates = new Map<number, { cursorX: number; cursorY: number; windowX: number; windowY: number }>()
+interface DragState {
+  cursorX: number
+  cursorY: number
+  windowX: number
+  windowY: number
+}
 
-// ===== 桌面精灵 IPC =====
+const dragStates = new Map<number, DragState>()
 
-export function registerMascotIpc(mascotWindow: BrowserWindow): void {
-  // 窗口失焦时清理拖动状态：renderer 的 blur 只发自己的 end，
-  // 若 end 丢失（崩溃/hot-reload），dragStates 会残留 → 用 blur 兜底
-  mascotWindow.on('blur', () => dragStates.clear())
-
-  // 拖动（参考 open-yachiyo：renderer 发原始 screenX/Y，主进程计算 delta + setPosition）
-  ipcMain.on(IPC_CHANNELS.MASCOT_DRAG, (event, payload: { action: string; screenX: number; screenY: number }) => {
-    if (!mascotWindow || mascotWindow.isDestroyed()) return
-    const sid = event.sender.id
-    const sx = Number(payload?.screenX)
-    const sy = Number(payload?.screenY)
-    if (!Number.isFinite(sx) || !Number.isFinite(sy)) return
-
-    if (payload?.action === 'start') {
-      const [wx, wy] = mascotWindow.getPosition()
-      dragStates.set(sid, { cursorX: sx, cursorY: sy, windowX: wx, windowY: wy })
-    } else if (payload?.action === 'move') {
-      const s = dragStates.get(sid)
-      if (!s) return
-      mascotWindow.setPosition(
-        Math.round(s.windowX + sx - s.cursorX),
-        Math.round(s.windowY + sy - s.cursorY),
-      )
-    } else if (payload?.action === 'end') {
-      dragStates.delete(sid)
+export function registerMascotIpc(
+  getMascotWindow: () => BrowserWindow | null,
+): void {
+  const trustedWindow = (event: IpcMainEvent): BrowserWindow | null => {
+    const mascot = getMascotWindow()
+    if (
+      !mascot ||
+      mascot.isDestroyed() ||
+      !isTrustedMainFrameSender(event, mascot.webContents)
+    ) {
+      return null
     }
-  })
+    return mascot
+  }
 
-  // 动态交互穿透（参考 open-yachiyo setIgnoreMouseEvents toggle）
-  ipcMain.on(IPC_CHANNELS.MASCOT_INTERACTIVE, (_event, interactive: boolean) => {
-    if (!mascotWindow || mascotWindow.isDestroyed()) return
-    if (typeof mascotWindow.setIgnoreMouseEvents !== 'function') return
-    mascotWindow.setIgnoreMouseEvents(!interactive, interactive ? undefined : { forward: true })
-  })
+  ipcMain.on(
+    IPC_CHANNELS.MASCOT_DRAG,
+    (
+      event,
+      payload: { action?: unknown; screenX?: unknown; screenY?: unknown },
+    ) => {
+      const mascot = trustedWindow(event)
+      if (!mascot) return
 
-  // 缩放
-  ipcMain.on(IPC_CHANNELS.MASCOT_RESIZE, (_event, size: { width: number; height: number; corner?: 'nw' | 'ne' | 'sw' | 'se' }) => {
-    if (!mascotWindow || mascotWindow.isDestroyed()) return
-    const nw = Math.round(Math.max(300, Number(size?.width) || 800))
-    const nh = Math.round(Math.max(450, Number(size?.height) || 1080))
-    const bounds = mascotWindow.getBounds()
-    const corner = size?.corner
-    const x = corner === 'nw' || corner === 'sw'
-      ? bounds.x + bounds.width - nw
-      : bounds.x
-    const y = corner === 'nw' || corner === 'ne'
-      ? bounds.y + bounds.height - nh
-      : bounds.y
-    if (bounds.x === x && bounds.y === y && bounds.width === nw && bounds.height === nh) return
-    mascotWindow.setBounds({ x, y, width: nw, height: nh }, false)
-  })
+      const action = payload?.action
+      const screenX = Number(payload?.screenX)
+      const screenY = Number(payload?.screenY)
+      if (
+        (action !== 'start' && action !== 'move' && action !== 'end') ||
+        !Number.isFinite(screenX) ||
+        !Number.isFinite(screenY)
+      ) {
+        return
+      }
+
+      const senderId = event.sender.id
+      if (action === 'start') {
+        const [windowX, windowY] = mascot.getPosition()
+        dragStates.set(senderId, {
+          cursorX: screenX,
+          cursorY: screenY,
+          windowX,
+          windowY,
+        })
+        return
+      }
+
+      if (action === 'end') {
+        dragStates.delete(senderId)
+        return
+      }
+
+      const state = dragStates.get(senderId)
+      if (!state) return
+      mascot.setPosition(
+        Math.round(state.windowX + screenX - state.cursorX),
+        Math.round(state.windowY + screenY - state.cursorY),
+      )
+    },
+  )
+
+  ipcMain.on(
+    IPC_CHANNELS.MASCOT_INTERACTIVE,
+    (event, interactive: unknown) => {
+      const mascot = trustedWindow(event)
+      if (
+        !mascot ||
+        typeof interactive !== 'boolean' ||
+        typeof mascot.setIgnoreMouseEvents !== 'function'
+      ) {
+        return
+      }
+      mascot.setIgnoreMouseEvents(
+        !interactive,
+        interactive ? undefined : { forward: true },
+      )
+    },
+  )
+
+  ipcMain.on(
+    IPC_CHANNELS.MASCOT_RESIZE,
+    (
+      event,
+      size: {
+        width?: unknown
+        height?: unknown
+        corner?: unknown
+      },
+    ) => {
+      const mascot = trustedWindow(event)
+      if (!mascot) return
+
+      const requestedWidth = Number(size?.width)
+      const requestedHeight = Number(size?.height)
+      if (
+        !Number.isFinite(requestedWidth) ||
+        !Number.isFinite(requestedHeight)
+      ) {
+        return
+      }
+
+      const width = Math.round(
+        Math.min(2400, Math.max(300, requestedWidth)),
+      )
+      const height = Math.round(
+        Math.min(3240, Math.max(450, requestedHeight)),
+      )
+      const bounds = mascot.getBounds()
+      const corner =
+        size?.corner === 'nw' ||
+        size?.corner === 'ne' ||
+        size?.corner === 'sw' ||
+        size?.corner === 'se'
+          ? size.corner
+          : undefined
+      const x =
+        corner === 'nw' || corner === 'sw'
+          ? bounds.x + bounds.width - width
+          : bounds.x
+      const y =
+        corner === 'nw' || corner === 'ne'
+          ? bounds.y + bounds.height - height
+          : bounds.y
+
+      if (
+        bounds.x === x &&
+        bounds.y === y &&
+        bounds.width === width &&
+        bounds.height === height
+      ) {
+        return
+      }
+      mascot.setBounds({ x, y, width, height }, false)
+    },
+  )
 }

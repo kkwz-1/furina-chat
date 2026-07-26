@@ -10,6 +10,7 @@ export function useMascotState() {
   const [expression, setExpression] = useState<Expression>('idle')
   const [isStreaming, setIsStreaming] = useState(false)
   const expressionRef = useRef<Expression>(expression)
+  const activeRunIdRef = useRef<string | null>(null)
   expressionRef.current = expression
 
   useTalkingAlternation(isStreaming, setExpression, () => expressionRef.current)
@@ -19,17 +20,41 @@ export function useMascotState() {
     const timers: ReturnType<typeof setTimeout>[] = []
 
     const unsubs = [
-      window.api.onToken(() => {
+      window.api.onToken((payload) => {
+        const runId = readRunId(payload)
+        if (runId) activeRunIdRef.current = runId
         setIsStreaming(true)
       }),
 
-      window.api.onDone(() => {
+      window.api.onDone((payload) => {
+        const runId = readRunId(payload)
+        if (
+          runId
+          && activeRunIdRef.current
+          && runId !== activeRunIdRef.current
+        ) {
+          return
+        }
+        activeRunIdRef.current = null
         setIsStreaming(false)
+        if (readOutcome(payload) === 'cancelled') {
+          setExpression('idle')
+          return
+        }
         setExpression('happy')
         timers.push(setTimeout(() => setExpression('idle'), 2000))
       }),
 
-      window.api.onError(() => {
+      window.api.onError((payload) => {
+        const runId = readRunId(payload)
+        if (
+          runId
+          && activeRunIdRef.current
+          && runId !== activeRunIdRef.current
+        ) {
+          return
+        }
+        activeRunIdRef.current = null
         setIsStreaming(false)
         setExpression('confused')
         timers.push(setTimeout(() => setExpression('idle'), 4000))
@@ -53,4 +78,26 @@ export function useMascotState() {
   }, []) // useState setters are stable
 
   return { expression, isStreaming }
+}
+
+function readRunId(payload: unknown): string | null {
+  if (
+    payload
+    && typeof payload === 'object'
+    && typeof (payload as { runId?: unknown }).runId === 'string'
+  ) {
+    return (payload as { runId: string }).runId
+  }
+  return null
+}
+
+function readOutcome(payload: unknown): string | null {
+  if (
+    payload
+    && typeof payload === 'object'
+    && typeof (payload as { outcome?: unknown }).outcome === 'string'
+  ) {
+    return (payload as { outcome: string }).outcome
+  }
+  return null
 }

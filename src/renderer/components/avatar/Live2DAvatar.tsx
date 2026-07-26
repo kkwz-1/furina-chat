@@ -30,8 +30,6 @@ const EXPRESSION_MAP: Partial<Record<Expression, string>> = {
 }
 
 // 嘴巴动画参数
-const MOUTH_SEQUENCE = [0.05, 0.25, 0.55, 0.3, 0.7, 0.15]
-const MOUTH_INTERVAL_MS = 80
 const MODEL_PATH = './model/芙宁娜.model3.json'
 
 // 鼠标视线跟随参数
@@ -132,25 +130,6 @@ const Live2DAvatar: React.FC<Live2DAvatarProps> = ({ expression, isStreaming, tr
     } catch (err) {
       console.warn('[Live2D] Expression error:', err)
     }
-  }, [])
-
-  // 开始嘴巴动画
-  const startMouthAnimation = useCallback(() => {
-    if (mouthTimerRef.current) return
-    const model = modelRef.current
-    if (!model) return
-
-    const coreModel = model.internalModel?.coreModel
-    if (!coreModel) return
-
-    let phase = 0
-    mouthTimerRef.current = setInterval(() => {
-      phase = (phase + 1) % MOUTH_SEQUENCE.length
-      try {
-        coreModel.setParameterValueById('ParamMouthOpenY', MOUTH_SEQUENCE[phase])
-        coreModel.setParameterValueById('ParamMouthForm', MOUTH_SEQUENCE[phase] * 0.6)
-      } catch { /* ignore */ }
-    }, MOUTH_INTERVAL_MS)
   }, [])
 
   // 停止嘴巴动画
@@ -327,7 +306,7 @@ const Live2DAvatar: React.FC<Live2DAvatarProps> = ({ expression, isStreaming, tr
     async function init() {
       const Live2DModel = getLive2DModel()
       if (!Live2DModel || typeof Live2DModel.from !== 'function') {
-        console.error('[Live2D] Live2DModel not available — check cubism4.min.js script tag')
+        console.error('[Live2D] Live2DModel not available — check cubism4.js script tag')
         return
       }
 

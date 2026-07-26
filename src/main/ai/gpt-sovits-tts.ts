@@ -10,17 +10,24 @@ import { join } from 'path'
 import type { AppSettings } from '../../shared/types'
 import { resolveAssetPath, findRefAudio } from '../utils/paths'
 import { killProcessTree } from '../utils/process'
+import {
+  createRunAbortScope,
+  createRunSerialQueue,
+  fetchConfiguration,
+  invalidateCacheOnRunAbort,
+} from './run-abort'
 
 const DEFAULT_PORT = 9880
 const DEFAULT_HOST = '127.0.0.1'
 const TTS_TIMEOUT_MS = 30000
 
 let serverProcess: ChildProcess | null = null
-let serverUrl = `http://${DEFAULT_HOST}:${DEFAULT_PORT}`
+const serverUrl = `http://${DEFAULT_HOST}:${DEFAULT_PORT}`
 
 let currentGptPath = ''
 let currentSovitsPath = ''
 let stopTimers: ReturnType<typeof setTimeout>[] = []
+const modelConfigurationQueue = createRunSerialQueue()
 
 // ===== 服务器生命周期 =====
 
@@ -101,21 +108,57 @@ export async function checkGptSovitsHealth(): Promise<boolean> {
 
 // ===== 模型切换 =====
 
-async function ensureModelLoaded(settings: AppSettings): Promise<void> {
-  const gpt = settings.gptModelPath?.trim()
-  const sovits = settings.sovitsModelPath?.trim()
+async function ensureModelLoaded(
+  settings: AppSettings,
+  signal?: AbortSignal,
+): Promise<void> {
+  const runSignal = signal ?? new AbortController().signal
+  const disposeInvalidation = invalidateCacheOnRunAbort(
+    runSignal,
+    () => {
+      currentGptPath = ''
+      currentSovitsPath = ''
+    },
+  )
+  try {
+    return await modelConfigurationQueue.run(
+      runSignal,
+      async (lease) => {
+        lease.assertCurrent()
+        const gpt = settings.gptModelPath?.trim()
+        const sovits = settings.sovitsModelPath?.trim()
 
-  if (gpt && gpt !== currentGptPath) {
-    const r = await fetch(`${serverUrl}/set_gpt_weights?weights_path=${encodeURIComponent(gpt)}`)
-    if (!r.ok) throw new Error(`set_gpt_weights failed: ${r.status}`)
-    currentGptPath = gpt
-    console.log('[GPT-SoVITS] GPT model loaded')
-  }
-  if (sovits && sovits !== currentSovitsPath) {
-    const r = await fetch(`${serverUrl}/set_sovits_weights?weights_path=${encodeURIComponent(sovits)}`)
-    if (!r.ok) throw new Error(`set_sovits_weights failed: ${r.status}`)
-    currentSovitsPath = sovits
-    console.log('[GPT-SoVITS] SoVITS model loaded')
+        if (gpt && gpt !== currentGptPath) {
+          const r = await fetchConfiguration(
+            `${serverUrl}/set_gpt_weights?weights_path=${encodeURIComponent(gpt)}`,
+            {},
+            TTS_TIMEOUT_MS,
+          )
+          if (!r.ok) {
+            throw new Error(`set_gpt_weights failed: ${r.status}`)
+          }
+          lease.assertCurrent()
+          currentGptPath = gpt
+          console.log('[GPT-SoVITS] GPT model loaded')
+        }
+        if (sovits && sovits !== currentSovitsPath) {
+          const r = await fetchConfiguration(
+            `${serverUrl}/set_sovits_weights?weights_path=${encodeURIComponent(sovits)}`,
+            {},
+            TTS_TIMEOUT_MS,
+          )
+          if (!r.ok) {
+            throw new Error(`set_sovits_weights failed: ${r.status}`)
+          }
+          lease.assertCurrent()
+          currentSovitsPath = sovits
+          console.log('[GPT-SoVITS] SoVITS model loaded')
+        }
+        lease.assertCurrent()
+      },
+    )
+  } finally {
+    disposeInvalidation()
   }
 }
 
@@ -128,36 +171,34 @@ function resolveRefAudio(settings: AppSettings): string {
 export async function synthesizeSentence(
   text: string, settings: AppSettings, signal?: AbortSignal,
 ): Promise<Buffer> {
-  await ensureModelLoaded(settings)
-
-  const ctrl = new AbortController()
-  const tid = setTimeout(() => ctrl.abort(), TTS_TIMEOUT_MS)
-  signal?.addEventListener('abort', () => ctrl.abort(), { once: true })
+  await ensureModelLoaded(settings, signal)
+  const scope = createRunAbortScope(signal, TTS_TIMEOUT_MS)
 
   try {
-    const r = await fetch(`${serverUrl}/tts`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text, text_lang: settings.textLang || 'zh',
-        ref_audio_path: resolveRefAudio(settings),
-        prompt_text: settings.promptText || '',
-        prompt_lang: settings.promptLang || 'zh',
-        text_split_method: 'cut0', batch_size: 1,
-        speed_factor: settings.speedFactor ?? 1.0,
-        streaming_mode: 0, media_type: 'wav',
-        parallel_infer: true, split_bucket: true,
+    const r = await scope.race(
+      fetch(`${serverUrl}/tts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text, text_lang: settings.textLang || 'zh',
+          ref_audio_path: resolveRefAudio(settings),
+          prompt_text: settings.promptText || '',
+          prompt_lang: settings.promptLang || 'zh',
+          text_split_method: 'cut0', batch_size: 1,
+          speed_factor: settings.speedFactor ?? 1.0,
+          streaming_mode: 0, media_type: 'wav',
+          parallel_infer: true, split_bucket: true,
+        }),
+        signal: scope.signal,
       }),
-      signal: ctrl.signal,
-    })
+    )
     if (!r.ok) throw new Error(`GPT-SoVITS /tts HTTP ${r.status}`)
-    const buf = await r.arrayBuffer()
+    const buf = await scope.race(r.arrayBuffer())
     if (buf.byteLength === 0) throw new Error('Empty audio')
     return Buffer.from(buf)
-  } catch (err: any) {
-    if (err?.name === 'AbortError') throw new Error(signal?.aborted ? 'TTS cancelled' : 'TTS timeout')
-    throw err
-  } finally { clearTimeout(tid) }
+  } finally {
+    scope.dispose()
+  }
 }
 
 /**
@@ -167,44 +208,42 @@ export async function synthesizeSentence(
 export async function* synthesizeStream(
   text: string, settings: AppSettings, signal?: AbortSignal,
 ): AsyncGenerator<Buffer, void, void> {
-  await ensureModelLoaded(settings)
-
-  const ctrl = new AbortController()
-  const tid = setTimeout(() => ctrl.abort(), 120000)
-  signal?.addEventListener('abort', () => ctrl.abort(), { once: true })
+  await ensureModelLoaded(settings, signal)
+  const scope = createRunAbortScope(signal, 120_000)
 
   try {
-    const resp = await fetch(`${serverUrl}/tts`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text, text_lang: settings.textLang || 'zh',
-        ref_audio_path: resolveRefAudio(settings),
-        prompt_text: settings.promptText || '',
-        prompt_lang: settings.promptLang || 'zh',
-        text_split_method: 'cut5',
-        batch_size: 4,
-        speed_factor: settings.speedFactor ?? 1.0,
-        streaming_mode: 0,        // 完整 WAV，不走 fragment 流
-        media_type: 'wav',
-        parallel_infer: true,
-        split_bucket: true,
+    const resp = await scope.race(
+      fetch(`${serverUrl}/tts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text, text_lang: settings.textLang || 'zh',
+          ref_audio_path: resolveRefAudio(settings),
+          prompt_text: settings.promptText || '',
+          prompt_lang: settings.promptLang || 'zh',
+          text_split_method: 'cut5',
+          batch_size: 4,
+          speed_factor: settings.speedFactor ?? 1.0,
+          streaming_mode: 0,        // 完整 WAV，不走 fragment 流
+          media_type: 'wav',
+          parallel_infer: true,
+          split_bucket: true,
+        }),
+        signal: scope.signal,
       }),
-      signal: ctrl.signal,
-    })
+    )
 
     if (!resp.ok) {
-      const err = await resp.text().catch(() => '')
+      const err = await scope.race(resp.text()).catch(() => '')
       throw new Error(`GPT-SoVITS stream HTTP ${resp.status}: ${err.slice(0, 200)}`)
     }
 
-    const buf = await resp.arrayBuffer()
+    const buf = await scope.race(resp.arrayBuffer())
     if (buf.byteLength === 0) throw new Error('Empty audio')
     yield Buffer.from(buf)
-  } catch (err: any) {
-    if (err?.name === 'AbortError') throw new Error(signal?.aborted ? 'TTS cancelled' : 'TTS timeout')
-    throw err
-  } finally { clearTimeout(tid) }
+  } finally {
+    scope.dispose()
+  }
 }
 
 export async function stopTTS(): Promise<void> {
