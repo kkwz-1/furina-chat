@@ -76,6 +76,7 @@ function createMainWindow(): BrowserWindow {
     },
   })
   setMainWindow(main)
+  main.center()
 
   main.webContents.setWindowOpenHandler(({ url: rawUrl }) => {
     try {
