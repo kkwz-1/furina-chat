@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' blob:; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https:;" />
+    <title>Desktop Mascot</title>
+    <style>
+      *, *::before, *::after {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        user-select: none;
+      }
+
+      /* 参考 open-yachiyo：所有元素显式 no-drag，拖拽通过 IPC pointer 事件实现 */
+      body, #root, canvas {
+        -webkit-app-region: no-drag;
+      }
+
+      #root {
+        width: 100%;
+        height: 100%;
+      }
+
+      canvas {
+        display: block;
+      }
+
+      body.resize-mode-active canvas {
+        pointer-events: none;
+      }
+
+      body.resize-mode-active {
+        cursor: nwse-resize;
+      }
+
+      body.resize-mode-active::before {
+        content: "";
+        position: fixed;
+        inset: 6px;
+        z-index: 29;
+        border: 2px solid rgba(110, 231, 255, 0.92);
+        border-radius: 18px;
+        box-shadow: 0 0 0 1px rgba(12, 22, 34, 0.82), inset 0 0 0 1px rgba(12, 22, 34, 0.72);
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="/vendor/pixi.min.js"></script>
+    <script src="/vendor/live2dcubismcore.min.js"></script>
+    <script src="/vendor/cubism4.js"></script>
+    <script type="module" src="./mascot/main.tsx"></script>
+  </body>
+</html>
