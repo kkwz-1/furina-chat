@@ -1,8 +1,11 @@
 import type { MemoryFact } from '../memory'
-import type { Plan, PlanStep } from '../../shared/types'
-import { loadSettings } from '../storage/settings'
+import type { AppSettings, Plan, PlanStep } from '../../shared/types'
 import { getOrCreateClient } from './client'
 import { cleanJsonResponse } from '../utils/text'
+import {
+  ConversationCancelledError,
+  isConversationCancelled,
+} from '../conversation/runtime'
 
 /**
  * 规划引擎：将用户问题分解为结构化的可执行子任务
@@ -17,9 +20,9 @@ export async function generatePlan(
   relevantFacts: MemoryFact[],
   history: Array<{ role: string; content: string }>,
   signal: AbortSignal,
+  settings: AppSettings,
 ): Promise<Plan | null> {
-  const settings = loadSettings()
-  const client = getOrCreateClient()
+  const client = getOrCreateClient(settings)
 
   const recentHistory = history
     .filter((m) => m.role === 'user' || m.role === 'assistant')
@@ -117,8 +120,8 @@ ${recentHistory || '(新对话)'}
           : '一个完整、优雅的回答',
     }
   } catch (err: any) {
-    if (err?.message?.includes('abort') || signal.aborted) {
-      throw err
+    if (signal.aborted || isConversationCancelled(err)) {
+      throw new ConversationCancelledError()
     }
     // JSON 解析失败或其他错误 → 降级
     if (err instanceof SyntaxError) {

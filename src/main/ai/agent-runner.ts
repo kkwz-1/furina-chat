@@ -1,48 +1,67 @@
-import type { Plan, PlanStep, StepResult } from '../../shared/types'
+import type {
+  AppSettings,
+  Plan,
+  PlanStep,
+  StepResult,
+} from '../../shared/types'
+import type { RuntimeToolUpdate } from '../../shared/conversation'
 import type { MemoryFact } from '../memory'
-import { loadSettings } from '../storage/settings'
 import { getOrCreateClient } from './client'
-import { executeWebSearch, executeFetchWebpage } from './function-handlers'
-import { broadcast } from '../ipc/broadcast'
-import { IPC_CHANNELS } from '../../shared/types'
+import {
+  executeFetchWebpage,
+  executeOpenWebpage,
+  executeWebSearch,
+} from './function-handlers'
 import { buildSystemPrompt } from './personality'
 import { cleanJsonResponse } from '../utils/text'
+import { createTokenSink } from './token-sink'
+import {
+  ConversationCancelledError,
+  isConversationCancelled,
+} from '../conversation/runtime'
 
 const MAX_AGENT_ROUNDS = 8
 const MAX_RETRIES_PER_STEP = 2
 const EVALUATION_MAX_TOKENS = 200
 
-// ===== 执行循环 =====
+export interface AgentExecutionOptions {
+  settings: AppSettings
+  signal: AbortSignal
+  onToken(token: string): void
+  onSentence?(sentence: string): void
+  onTool?(update: RuntimeToolUpdate): void
+  authorizeOpenWebpage?(url: string): Promise<void>
+}
 
-/**
- * 逐步执行 Plan，每步执行后评估，必要时重试或调整
- */
+function throwIfCancelled(signal: AbortSignal): void {
+  if (!signal.aborted) return
+  throw new ConversationCancelledError()
+}
+
 export async function executePlan(
   plan: Plan,
-  signal: AbortSignal,
+  options: AgentExecutionOptions,
 ): Promise<StepResult[]> {
   const results: StepResult[] = []
-
   for (const step of plan.steps) {
-    if (signal.aborted) break
+    throwIfCancelled(options.signal)
     if (results.length >= MAX_AGENT_ROUNDS) break
 
-    // 检查依赖步骤是否都成功（失败的依赖 → 当前步标记为跳过）
-    const failedDeps = (step.dependsOn || []).filter((depId) => {
-      const dep = results.find((r) => r.stepId === depId)
-      return !dep || !dep.success
+    const failedDependencies = (step.dependsOn || []).filter((dependencyId) => {
+      const dependency = results.find(
+        (result) => result.stepId === dependencyId,
+      )
+      return !dependency?.success
     })
-    if (failedDeps.length > 0) {
+    if (failedDependencies.length > 0) {
       results.push({
         stepId: step.id,
         success: false,
-        result: `前置步骤 ${failedDeps.join(', ')} 未成功，跳过此步`,
+        result: `前置步骤 ${failedDependencies.join(', ')} 未成功，跳过此步`,
         retries: 0,
       })
       continue
     }
-
-    // 无工具的步骤（纯推理/综合）→ 跳过执行
     if (!step.tool) {
       results.push({
         stepId: step.id,
@@ -53,81 +72,108 @@ export async function executePlan(
       continue
     }
 
-    // 执行工具（含自纠重试）
-    let stepResult = await executeStepWithRetry(step, signal)
+    let stepResult = await executeStep(step, 0, options)
     results.push(stepResult)
-
-    // 自纠循环：评估结果质量，不满意则调整查询重试，直到满意或达重试上限
     while (
-      stepResult.success &&
-      !signal.aborted &&
-      stepResult.retries < MAX_RETRIES_PER_STEP
+      stepResult.success
+      && stepResult.retries < MAX_RETRIES_PER_STEP
     ) {
-      const evaluation = await evaluateStepResult(step, stepResult.result, signal)
+      throwIfCancelled(options.signal)
+      const evaluation = await evaluateStepResult(step, stepResult.result, options)
       if (evaluation.satisfactory) break
-      console.log(
-        `[Agent] Step ${step.id} unsatisfactory (${stepResult.retries + 1}/${MAX_RETRIES_PER_STEP}): ${evaluation.reason}. Retrying...`,
+      const retry = stepResult.retries + 1
+      stepResult = await executeStep(
+        {
+          ...step,
+          toolQuery: evaluation.suggestedQuery || step.toolQuery,
+        },
+        retry,
+        options,
       )
-      const retryResult = await executeStepWithRetry(
-        { ...step, toolQuery: evaluation.suggestedQuery || step.toolQuery },
-        signal,
+      const resultIndex = results.findIndex(
+        (result) => result.stepId === step.id,
       )
-      retryResult.retries = stepResult.retries + 1
-      // 替换原结果
-      const idx = results.findIndex((r) => r.stepId === step.id)
-      if (idx >= 0) results[idx] = retryResult
-      stepResult = retryResult
+      if (resultIndex >= 0) results[resultIndex] = stepResult
     }
   }
-
   return results
 }
 
-// ===== 单步执行（含广播） =====
-
-async function executeStepWithRetry(
+async function executeStep(
   step: PlanStep,
-  signal: AbortSignal,
+  retry: number,
+  options: AgentExecutionOptions,
 ): Promise<StepResult> {
   const toolName = step.tool!
-  const toolParam = step.toolQuery || ''
-
-  broadcast(IPC_CHANNELS.CHAT_TOOL_START, toolName)
+  const toolArgument = step.toolQuery || ''
+  const toolId = `agent_step_${step.id}_${retry}`
+  options.onTool?.({
+    id: toolId,
+    name: toolName,
+    arguments: toolName === 'web_search'
+      ? { query: toolArgument }
+      : { url: toolArgument },
+    status: 'running',
+  })
 
   try {
-    let result: string | null = null
-
+    let result: string | null
     switch (toolName) {
       case 'web_search':
-        result = await executeWebSearch(toolParam)
+        result = await executeWebSearch(
+          toolArgument,
+          options.signal,
+          options.settings,
+        )
         break
       case 'fetch_webpage':
-        result = await executeFetchWebpage(toolParam)
+        result = await executeFetchWebpage(toolArgument, options.signal)
         break
+      case 'open_webpage': {
+        const url = normalizeHttpUrl(toolArgument)
+        if (!url || !options.authorizeOpenWebpage) {
+          result = '网页访问未获授权'
+          break
+        }
+        await options.authorizeOpenWebpage(url)
+        throwIfCancelled(options.signal)
+        result = await executeOpenWebpage(url)
+        break
+      }
       default:
-        result = `未知工具: ${toolName}`
+        result = `未知工具: ${String(toolName)}`
     }
-
-    broadcast(IPC_CHANNELS.CHAT_TOOL_DONE, toolName, result || '')
-
+    const safeResult = result || '工具未返回有效结果'
+    options.onTool?.({
+      id: toolId,
+      name: toolName,
+      result: safeResult,
+      status: 'done',
+    })
     return {
       stepId: step.id,
-      success: result !== null && result.length > 20,
-      result: result || '工具未返回有效结果',
-      retries: 0,
+      success: Boolean(result && result.length > 20),
+      result: safeResult,
+      retries: retry,
     }
-  } catch (err: any) {
-    broadcast(IPC_CHANNELS.CHAT_TOOL_DONE, toolName, `执行失败: ${err?.message || err}`)
+  } catch (error) {
+    if (options.signal.aborted || isConversationCancelled(error)) {
+      throw new ConversationCancelledError()
+    }
+    options.onTool?.({
+      id: toolId,
+      name: toolName,
+      result: '工具执行失败，请稍后重试。',
+      status: 'error',
+    })
     return {
       stepId: step.id,
       success: false,
-      result: `工具执行失败: ${err?.message || String(err)}`,
-      retries: 0,
+      result: '工具执行失败，请稍后重试。',
+      retries: retry,
     }
   }
 }
-
-// ===== 结果评估 =====
 
 interface Evaluation {
   satisfactory: boolean
@@ -135,21 +181,15 @@ interface Evaluation {
   suggestedQuery?: string
 }
 
-/**
- * 轻量 LLM 调用：评估某步结果是否满足需求
- */
 async function evaluateStepResult(
   step: PlanStep,
   result: string,
-  signal: AbortSignal,
+  options: AgentExecutionOptions,
 ): Promise<Evaluation> {
-  const settings = loadSettings()
-  const client = getOrCreateClient()
-
-  // 截断过长的结果
-  const truncatedResult = result.length > 2000 ? result.slice(0, 2000) + '...' : result
-
-  const prompt = `评估这个搜索/抓取步骤的结果是否令人满意。
+  const client = getOrCreateClient(options.settings)
+  const truncatedResult =
+    result.length > 2_000 ? `${result.slice(0, 2_000)}...` : result
+  const prompt = `评估这个搜索或抓取步骤的结果是否令人满意。
 
 步骤目标：${step.description}
 工具：${step.tool}
@@ -158,119 +198,120 @@ async function evaluateStepResult(
 结果：
 ${truncatedResult}
 
-判断标准：
-- 结果是否与步骤目标相关？
-- 信息是否足够回答该步骤的问题？
-- 如果不满意，建议换个什么查询？
-
 只返回 JSON：
-{"satisfactory": true/false, "reason": "简短评价", "suggestedQuery": "如果不满意，建议的新查询（否则省略此字段）"}`
+{"satisfactory": true/false, "reason": "简短评价", "suggestedQuery": "可选的新查询"}`
 
   try {
     const response = await client.chat.completions.create(
       {
-        model: settings.model,
+        model: options.settings.model,
         messages: [
-          { role: 'system', content: '你是结果评估器。只返回 JSON，不要其他内容。' },
+          {
+            role: 'system',
+            content: '你是结果评估器。只返回 JSON，不要其他内容。',
+          },
           { role: 'user', content: prompt },
         ],
         temperature: 0.1,
         max_tokens: EVALUATION_MAX_TOKENS,
       },
-      { signal },
+      { signal: options.signal },
     )
-
     const text = response.choices[0]?.message?.content?.trim() || '{}'
-    const json = JSON.parse(cleanJsonResponse(text))
-
-    return {
-      satisfactory: json.satisfactory !== false, // 默认满意（保守）
-      reason: typeof json.reason === 'string' ? json.reason : '',
-      suggestedQuery:
-        typeof json.suggestedQuery === 'string' ? json.suggestedQuery : undefined,
+    const parsed = JSON.parse(cleanJsonResponse(text)) as {
+      satisfactory?: unknown
+      reason?: unknown
+      suggestedQuery?: unknown
     }
-  } catch (err: any) {
-    // 评估失败 → 默认满意，不阻塞流程。记录错误以便排查
-    console.warn('[Agent] Step evaluation failed, defaulting to satisfactory:', err?.message)
-    return { satisfactory: true, reason: 'evaluation skipped (error)' }
+    return {
+      satisfactory: parsed.satisfactory !== false,
+      reason: typeof parsed.reason === 'string' ? parsed.reason : '',
+      suggestedQuery:
+        typeof parsed.suggestedQuery === 'string'
+          ? parsed.suggestedQuery
+          : undefined,
+    }
+  } catch (error) {
+    if (options.signal.aborted || isConversationCancelled(error)) {
+      throw new ConversationCancelledError()
+    }
+    return { satisfactory: true, reason: 'evaluation skipped' }
   }
 }
 
-// ===== 综合回复 =====
-
-/**
- * 最后一步：将所有执行结果综合为芙宁娜风格的最终回复
- * 使用流式输出，让用户看到自然的文字生成过程
- */
 export async function synthesizeResponse(
   userMessage: string,
   plan: Plan,
   stepResults: StepResult[],
   relevantFacts: MemoryFact[],
-  signal: AbortSignal,
+  options: AgentExecutionOptions,
 ): Promise<string> {
-  const settings = loadSettings()
-  const client = getOrCreateClient()
-
-  // 构建研究结果上下文
+  const client = getOrCreateClient(options.settings)
   const researchContext = stepResults
-    .map((r) => {
-      const step = plan.steps.find((s) => s.id === r.stepId)
-      const label = step ? `[步骤${r.stepId}: ${step.description}]` : `[步骤${r.stepId}]`
-      return `${label}\n${r.result}`
+    .map((result) => {
+      const step = plan.steps.find((candidate) => candidate.id === result.stepId)
+      return `[步骤${result.stepId}: ${step?.description || '未知'}]\n${result.result}`
     })
     .join('\n\n')
+  const systemPrompt = buildSystemPrompt(options.settings, relevantFacts)
+  const tokenSink = createTokenSink({
+    onToken: options.onToken,
+    onSentence: options.onSentence,
+  })
 
-  const systemPrompt = buildSystemPrompt(settings, relevantFacts)
-
-  const messages = [
-    { role: 'system' as const, content: systemPrompt },
-    {
-      role: 'system' as const,
-      content: `你刚刚完成了一项调查。以下是调查的计划和结果。现在请用你的话把这些信息告诉旅行者。
+  try {
+    const stream = await client.chat.completions.create(
+      {
+        model: options.settings.model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          {
+            role: 'system',
+            content: `你刚刚完成了一项调查。请用自己的话回答旅行者。
 
 计划目标：${plan.goal}
 
 调查结果：
 ${researchContext}
 
-回复要求：
-- 用你自己的话综合这些信息——不要念搜索结果
-- 自然优雅，像坐在咖啡馆里聊天
-- 如果某些步骤没找到预期信息，诚实地说"这部分我没找到特别好的资料"
-- 保持你的性格——你是芙宁娜，不是搜索引擎`,
-    },
-    { role: 'user' as const, content: userMessage },
-  ]
-
-  try {
-    const stream = await client.chat.completions.create(
-      {
-        model: settings.model,
-        messages,
+自然、诚实地综合信息；你是芙宁娜，不是搜索引擎。`,
+          },
+          { role: 'user', content: userMessage },
+        ],
         stream: true,
         temperature: 0.8,
-        max_tokens: 2048,
+        max_tokens: 2_048,
       },
-      { signal },
+      { signal: options.signal },
     )
-
-    let fullText = ''
     for await (const chunk of stream) {
-      if (signal.aborted) break
-      const delta = chunk.choices?.[0]?.delta?.content
-      if (delta) {
-        fullText += delta
-        broadcast(IPC_CHANNELS.CHAT_TOKEN, delta)
-      }
+      throwIfCancelled(options.signal)
+      const token = chunk.choices?.[0]?.delta?.content
+      if (token) tokenSink.push(token)
     }
+    return tokenSink.finish()
+  } catch (error) {
+    if (options.signal.aborted || isConversationCancelled(error)) {
+      throw new ConversationCancelledError()
+    }
+    if (tokenSink.text) return tokenSink.finish()
+    throw new Error('Agent synthesis failed')
+  }
+}
 
-    return fullText
-  } catch (err: any) {
-    if (err?.message?.includes('abort') || signal.aborted) {
-      throw new Error('Cancelled')
+function normalizeHttpUrl(value: string): string | null {
+  try {
+    const candidate = /^https?:\/\//i.test(value) ? value : `https://${value}`
+    const url = new URL(candidate)
+    if (
+      (url.protocol !== 'http:' && url.protocol !== 'https:')
+      || url.username
+      || url.password
+    ) {
+      return null
     }
-    console.error('[Agent] Synthesis failed:', err)
-    return '抱歉，整理信息的时候出了点问题……能再试一次吗？'
+    return url.toString()
+  } catch {
+    return null
   }
 }

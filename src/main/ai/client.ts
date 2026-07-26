@@ -5,6 +5,7 @@
 
 import OpenAI from 'openai'
 import { loadSettings } from '../storage/settings'
+import type { AppSettings } from '../../shared/types'
 
 let cachedClient: OpenAI | null = null
 let cachedKey = ''
@@ -12,8 +13,9 @@ let cachedURL = ''
 
 const DEFAULT_TIMEOUT = 60000
 
-export function getOrCreateClient(): OpenAI {
-  const settings = loadSettings()
+export function getOrCreateClient(
+  settings: AppSettings = loadSettings(),
+): OpenAI {
   const key = settings.apiKey || ''
   const url = settings.baseURL || 'https://api.deepseek.com/v1'
 

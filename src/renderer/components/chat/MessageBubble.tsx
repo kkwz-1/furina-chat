@@ -13,7 +13,6 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({ message }) => {
 
   const handleDelete = () => {
     removeMessage(message.id)
-    window.api.deleteMessage(message.id, message.role, message.content)
   }
 
   return (
@@ -88,7 +87,11 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({ message }) => {
         </div>
 
         {/* 时间 */}
-        <span className="mt-1 text-[10px] text-surface-400 dark:text-surface-600 px-1">{formatTime(message.timestamp)}</span>
+        <span className="mt-1 text-[10px] text-surface-400 dark:text-surface-600 px-1">
+          {formatTime(message.timestamp)}
+          {message.finishReason === 'cancelled' && ' · 已取消'}
+          {message.finishReason === 'failed' && ' · 失败'}
+        </span>
       </div>
     </div>
   )

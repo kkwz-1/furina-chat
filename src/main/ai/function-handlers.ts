@@ -1,53 +1,28 @@
 import { shell } from 'electron'
 import { loadSettings } from '../storage/settings'
 import { stripHtml, extractMainContent } from '../utils/html'
-
-// ===== 工具函数 =====
-
-const UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-
-async function fetchWithTimeout(
-  url: string,
-  timeoutMs = 5000,
-  headers?: Record<string, string>,
-): Promise<Response> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  try {
-    return await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': UA,
-        Accept: 'text/html,application/xhtml+xml',
-        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        ...headers,
-      },
-    })
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-// ===== web_search（Tavily AI 搜索） =====
+import { SafeHttpError, safeFetchText } from '../security/safe-http'
+import type { AppSettings } from '../../shared/types'
 
 const TAVILY_URL = 'https://api.tavily.com/search'
+const MAX_PAGE_CHARS = 8_000
+const TOOL_TIMEOUT_MS = 8_000
 
 export async function executeWebSearch(
   query: string,
+  signal?: AbortSignal,
+  settings: AppSettings = loadSettings(),
 ): Promise<string | null> {
-  const settings = loadSettings()
+  throwIfAborted(signal)
   if (!settings.tavilyApiKey) {
-    return '搜索功能还没配置好——需要在设置里填一下 Tavily API Key。去 https://tavily.com 注册就能拿到免费的。'
+    return '搜索功能还没有配置好——请先在设置里填写 Tavily API Key。'
   }
 
+  const operation = createTimedSignal(signal, TOOL_TIMEOUT_MS)
   try {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 8000)
-
-    const res = await fetch(TAVILY_URL, {
+    const response = await fetch(TAVILY_URL, {
       method: 'POST',
-      signal: controller.signal,
+      signal: operation.signal,
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${settings.tavilyApiKey}`,
@@ -61,118 +36,192 @@ export async function executeWebSearch(
       }),
     })
 
-    clearTimeout(timer)
-
-    if (!res.ok) {
-      if (res.status === 401 || res.status === 403) {
-        return '搜索 API Key 好像不对——检查一下设置里的 Tavily Key 填对了没有。'
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        return '搜索 API Key 无效，请检查设置里的 Tavily Key。'
       }
-      if (res.status === 429) {
-        return '搜索太频繁了，等几秒再试。'
+      if (response.status === 429) {
+        return '搜索请求太频繁了，请稍后再试。'
       }
-      console.error(`[Tavily] HTTP ${res.status}`)
+      console.error(`[Tavily] HTTP ${response.status}`)
       return null
     }
 
-    const data = await res.json()
-    const parts: string[] = []
+    const data = (await response.json()) as {
+      answer?: unknown
+      results?: unknown
+    }
+    throwIfAborted(signal)
 
-    // AI 生成的答案摘要
-    if (data.answer && typeof data.answer === 'string' && data.answer.trim()) {
+    const parts: string[] = []
+    if (typeof data.answer === 'string' && data.answer.trim()) {
       parts.push(data.answer.trim())
     }
 
-    // 搜索结果列表
-    const results = data.results
-    if (results && Array.isArray(results) && results.length > 0) {
-      const lines = results.map(
-        (r: { title?: string; url?: string; content?: string }) =>
-          `• ${r.title || '(无标题)'}${r.url ? `\n  🔗 ${r.url}` : ''}${r.content ? `\n  ${r.content}` : ''}`,
-      )
-      parts.push(`搜到了 ${results.length} 条结果：\n${lines.join('\n')}`)
+    if (Array.isArray(data.results) && data.results.length > 0) {
+      const lines = data.results.map((item) => {
+        const result = item as {
+          title?: string
+          url?: string
+          content?: string
+        }
+        return `• ${result.title || '（无标题）'}${result.url ? `\n  🔗 ${result.url}` : ''}${result.content ? `\n  ${result.content}` : ''}`
+      })
+      parts.push(`找到 ${data.results.length} 条结果：\n${lines.join('\n')}`)
     }
 
-    if (parts.length === 0) return null
-    return parts.join('\n\n')
-  } catch (err: any) {
-    if (err?.name === 'AbortError') {
-      return '搜索超时了，可能是网络不太好。等会再试试。'
+    return parts.length > 0 ? parts.join('\n\n') : null
+  } catch (_error) {
+    if (signal?.aborted) throw asAbortError(signal.reason)
+    if (operation.timedOut()) {
+      return '搜索超时了，可能是网络不稳定，请稍后再试。'
     }
-    console.error('[Tavily] Search error:', err)
+    console.error('[Tavily] Search failed')
     return null
+  } finally {
+    operation.cleanup()
   }
 }
 
-// ===== fetch_webpage =====
-
-const MAX_PAGE_CHARS = 8000
-
 export async function executeFetchWebpage(
-  url: string,
+  input: string,
+  signal?: AbortSignal,
 ): Promise<string> {
+  throwIfAborted(signal)
+  const url = /^https?:\/\//i.test(input) ? input : `https://${input}`
+
   try {
-    if (!/^https?:\/\//i.test(url)) url = 'https://' + url
-    new URL(url)
+    const response = await safeFetchText(url, {
+      signal,
+      timeoutMs: TOOL_TIMEOUT_MS,
+      maxRedirects: 3,
+      maxBytes: 2 * 1024 * 1024,
+    })
 
-    const res = await fetchWithTimeout(url, 8000)
-
-    // 检查 HTTP 错误状态，避免将 404/500 等错误页面的内容当作正文
-    if (!res.ok) {
-      if (res.status === 404) return `这个网页（${url}）不存在（404）。`
-      if (res.status === 403 || res.status === 401) return `这个网页（${url}）拒绝访问（${res.status}）。`
-      if (res.status >= 500) return `这个网页（${url}）的服务器出错了（${res.status}）。`
-      return `无法获取 ${url}（HTTP ${res.status}）。`
+    if (response.status === 404) {
+      return `这个网页（${url}）不存在（404）。`
+    }
+    if (response.status === 401 || response.status === 403) {
+      return `这个网页（${url}）拒绝访问（${response.status}）。`
+    }
+    if (response.status >= 500) {
+      return `这个网页（${url}）的服务器出错了（${response.status}）。`
+    }
+    if (response.status < 200 || response.status >= 300) {
+      return `无法获取 ${url}（HTTP ${response.status}）。`
     }
 
-    const html = await res.text()
-
+    const html = response.text
     let text = extractMainContent(html)
-    if (!text || text.length < 100) {
-      text = stripHtml(html)
-    }
+    if (!text || text.length < 100) text = stripHtml(html)
 
-    // 页面太干净 → 很可能是动态加载的，内容拿不到
     const looksEmpty =
-      text.length < 80 ||
-      (html.length > 3000 && text.length < 100)
-
-    if (looksEmpty) {
-      if (text.length < 30) {
-        return `这个网页（${url}）好像打不开——可能是那种需要浏览器才能加载的网站。换个网站试试，或者直接在浏览器里打开。`
-      }
+      text.length < 80 || (html.length > 3_000 && text.length < 100)
+    if (looksEmpty && text.length < 30) {
+      return `这个网页（${url}）没有可读取的正文，可能需要浏览器执行脚本后才能加载。`
     }
 
     if (text.length > MAX_PAGE_CHARS) {
-      text = text.slice(0, MAX_PAGE_CHARS) + '...（后面还有，太长了）'
+      text = `${text.slice(0, MAX_PAGE_CHARS)}…（后文已截断）`
     }
-
     if (!text || text.length < 20) {
-      return `这个网页（${url}）没读到什么内容。换个网站试试。`
+      return `这个网页（${url}）没有读到有效内容。`
     }
 
-    return `打开了 ${url}，读到这些：\n${text}`
-  } catch (err: any) {
-    if (err?.message?.includes('aborted')) {
-      return `打开 ${url} 超时了，可能网不太好。换个网站试试。`
+    return `打开了 ${response.url}，读到这些内容：\n${text}`
+  } catch (error) {
+    if (
+      signal?.aborted ||
+      (error instanceof SafeHttpError && error.code === 'ABORTED')
+    ) {
+      throw asAbortError(signal?.reason ?? error)
     }
-    return `这个网页（${url}）打不开。`
+    if (error instanceof SafeHttpError) {
+      if (error.code === 'TIMEOUT') {
+        return `打开 ${url} 超时了，请稍后再试。`
+      }
+      if (error.code === 'BLOCKED_ADDRESS') {
+        return '出于安全原因，不能读取本机、内网或保留网络地址。'
+      }
+      if (error.code === 'CREDENTIALS_FORBIDDEN') {
+        return '出于安全原因，不能读取网址中带有账号或密码的页面。'
+      }
+      if (
+        error.code === 'INVALID_URL' ||
+        error.code === 'UNSUPPORTED_PROTOCOL'
+      ) {
+        return '这个网址无效，只能读取普通的 HTTP 或 HTTPS 网页。'
+      }
+      if (error.code === 'UNSUPPORTED_CONTENT_TYPE') {
+        return '这个链接不是可读取的 HTML 网页。'
+      }
+      if (error.code === 'RESPONSE_TOO_LARGE') {
+        return '这个网页内容太大，已停止读取。'
+      }
+      if (error.code === 'REDIRECT_LIMIT') {
+        return '这个网页重定向次数太多，已停止读取。'
+      }
+    }
+    return `这个网页（${url}）暂时无法打开。`
   }
 }
 
-// ===== open_webpage =====
-
-export async function executeOpenWebpage(
-  url: string,
-): Promise<string> {
+export async function executeOpenWebpage(url: string): Promise<string> {
   try {
-    if (!/^https?:\/\//i.test(url)) url = 'https://' + url
+    if (!/^https?:\/\//i.test(url)) url = `https://${url}`
     const parsed = new URL(url)
-    if (!['http:', 'https:'].includes(parsed.protocol)) {
+    if (
+      !['http:', 'https:'].includes(parsed.protocol) ||
+      parsed.username ||
+      parsed.password
+    ) {
       return '这个链接打不开，只能打开普通网页。'
     }
-    await shell.openExternal(url)
-    return `已经打开了 ${url}`
+    await shell.openExternal(parsed.href)
+    return `已经打开了 ${parsed.href}`
   } catch {
-    return '这个网址好像不对，打不开。'
+    return '这个网址无效，无法打开。'
   }
+}
+
+function createTimedSignal(
+  rootSignal: AbortSignal | undefined,
+  timeoutMs: number,
+): {
+  signal: AbortSignal
+  timedOut(): boolean
+  cleanup(): void
+} {
+  const controller = new AbortController()
+  let didTimeOut = false
+  const abortFromRoot = () => controller.abort(asAbortError(rootSignal?.reason))
+
+  if (rootSignal?.aborted) abortFromRoot()
+  else rootSignal?.addEventListener('abort', abortFromRoot, { once: true })
+
+  const timer = setTimeout(() => {
+    didTimeOut = true
+    controller.abort(asAbortError(new Error('Tool timeout')))
+  }, timeoutMs)
+  timer.unref?.()
+
+  return {
+    signal: controller.signal,
+    timedOut: () => didTimeOut,
+    cleanup() {
+      clearTimeout(timer)
+      rootSignal?.removeEventListener('abort', abortFromRoot)
+    },
+  }
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw asAbortError(signal.reason)
+}
+
+function asAbortError(reason?: unknown): Error {
+  if (reason instanceof Error && reason.name === 'AbortError') return reason
+  const error = new Error('The operation was aborted', { cause: reason })
+  error.name = 'AbortError'
+  return error
 }

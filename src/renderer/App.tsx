@@ -4,16 +4,33 @@ import Sidebar from './components/layout/Sidebar'
 import ChatWindow from './components/chat/ChatWindow'
 import SettingsDialog from './components/settings/SettingsDialog'
 import MemoryViewerDialog from './components/memory/MemoryViewerDialog'
+import WebpageAuthorizationDialog from './components/chat/WebpageAuthorizationDialog'
 import { useChat } from './hooks/useChat'
 import { useChatStore } from './store/chatStore'
+import {
+  selectActiveWebpageAuthorization,
+} from './store/webpageAuthorization'
 
 const App: React.FC = () => {
-  const { messages, sendMessage, cancelMessage, isStreaming } = useChat()
+  const {
+    messages,
+    sendMessage,
+    cancelMessage,
+    isStreaming,
+    failure,
+  } = useChat()
 
   // 仅订阅渲染所需的状态值；稳定 actions 通过 getState() 获取
   const settingsOpen = useChatStore((s) => s.settingsOpen)
   const memoryViewerOpen = useChatStore((s) => s.memoryViewerOpen)
-  const theme = useChatStore((s) => s.theme)
+  const activeSessionId = useChatStore((s) => s.activeSessionId)
+  const conversationSnapshot = useChatStore(
+    (s) => s.conversation.snapshot,
+  )
+  const webpageAuthorization = selectActiveWebpageAuthorization(
+    conversationSnapshot,
+    Date.now(),
+  )
 
   // 初始化主题与角色名称
   useEffect(() => {
@@ -27,31 +44,33 @@ const App: React.FC = () => {
   }, [])
 
   const [sidebarOpen, setSidebarOpen] = useState(false)
-  const [activeSessionId, setActiveSessionId] = useState('')
-
   const handleNewSession = useCallback(async () => {
-    await window.api.newSession()
-    useChatStore.getState().clearMessages()
-    setActiveSessionId('')
+    const result = await window.api.newSession()
+    useChatStore.getState().applyConversationResult(result)
   }, [])
 
   const handleSelectSession = useCallback(async (id: string) => {
-    const data = await window.api.loadHistory(id)
-    if (data) {
-      useChatStore.getState().setMessages(data.messages)
-      setActiveSessionId(id)
-    }
+    const result = await window.api.switchSession(id)
+    useChatStore.getState().applyConversationResult(result)
   }, [])
 
   const handleDeleteSession = useCallback(async (id: string) => {
-    await window.api.deleteHistory(id)
-    if (id === activeSessionId) {
-      await handleNewSession()
-    }
-  }, [activeSessionId, handleNewSession])
+    const result = await window.api.deleteSession(id)
+    useChatStore.getState().applyConversationResult(result)
+  }, [])
+
+  const handleWebpageAuthorization = useCallback(
+    async (requestId: string, allowed: boolean) => {
+      const current = useChatStore.getState().conversation.snapshot
+      const prompt = selectActiveWebpageAuthorization(current, Date.now())
+      if (!prompt || prompt.requestId !== requestId) return
+      const result = await window.api.authorizeWebpage(requestId, allowed)
+      useChatStore.getState().applyConversationResult(result)
+    },
+    [],
+  )
 
   const handleToggleSidebar = useCallback(() => setSidebarOpen((v) => !v), [])
-  const handleCloseSidebar = useCallback(() => setSidebarOpen(false), [])
   const handleOpenSettings = useCallback(() => useChatStore.getState().setSettingsOpen(true), [])
   const handleCloseSettings = useCallback(() => useChatStore.getState().setSettingsOpen(false), [])
   const handleOpenMemoryViewer = useCallback(() => useChatStore.getState().setMemoryViewerOpen(true), [])
@@ -61,13 +80,11 @@ const App: React.FC = () => {
     <div className="flex flex-col h-screen bg-surface-50 dark:bg-surface-950">
       <TitleBar
         onToggleSidebar={handleToggleSidebar}
-        onOpenSettings={handleOpenSettings}
       />
 
       <div className="flex flex-1 overflow-hidden">
         <Sidebar
           isOpen={sidebarOpen}
-          onToggle={handleCloseSidebar}
           onSelectSession={handleSelectSession}
           onNewSession={handleNewSession}
           onDeleteSession={handleDeleteSession}
@@ -82,6 +99,7 @@ const App: React.FC = () => {
             onSend={sendMessage}
             onCancel={cancelMessage}
             isStreaming={isStreaming}
+            failure={failure}
           />
         </div>
       </div>
@@ -94,6 +112,11 @@ const App: React.FC = () => {
       <MemoryViewerDialog
         isOpen={memoryViewerOpen}
         onClose={handleCloseMemoryViewer}
+      />
+
+      <WebpageAuthorizationDialog
+        prompt={webpageAuthorization}
+        onRespond={handleWebpageAuthorization}
       />
     </div>
   )
