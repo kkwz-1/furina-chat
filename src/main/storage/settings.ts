@@ -1,54 +1,635 @@
-import type { AppSettings } from '../../shared/types'
-import { DEFAULT_SETTINGS } from '../../shared/types'
-import { app } from 'electron'
-import * as fs from 'fs'
-import * as path from 'path'
+import { app, safeStorage } from 'electron'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
 import { APP_DATA_DIR, SETTINGS_FILE } from '../../shared/constants'
+import {
+  DEFAULT_RESOLVED_SETTINGS,
+  type NonSensitiveSettings,
+  type ResolvedAppSettings,
+  type SettingsDocumentV2,
+  type SettingsKeyStatus,
+  type SettingsSecurityError,
+  type SettingsUpdate,
+  type SettingsView,
+} from '../../shared/settings'
+import type { AppSettings } from '../../shared/types'
+import {
+  EMPTY_SECRETS,
+  SecretStore,
+  SecretStoreError,
+  type SecretCrypto,
+  type StoredSecrets,
+} from './secret-store'
 
-// ===== 内存缓存 =====
-// 避免每次 API 调用都读文件
+const MAX_SETTINGS_FILE_BYTES = 1024 * 1024
 
-let cached: AppSettings | null = null
+const NON_SENSITIVE_KEYS = [
+  'characterName',
+  'model',
+  'baseURL',
+  'embeddingEnabled',
+  'embeddingModel',
+  'embeddingBaseURL',
+  'vectorWeight',
+  'theme',
+  'ttsEnabled',
+  'ttsEngine',
+  'gptSovitsWorkPath',
+  'gptModelPath',
+  'sovitsModelPath',
+  'textLang',
+  'genieTtsWorkPath',
+  'onnxModelDir',
+  'refAudioPath',
+  'promptText',
+  'promptLang',
+  'speedFactor',
+  'memoryEnabled',
+] as const satisfies ReadonlyArray<keyof NonSensitiveSettings>
 
-function getSettingsPath(): string {
-  const userDataPath = app.getPath('userData')
-  const dir = path.join(userDataPath, APP_DATA_DIR)
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true })
-  }
-  return path.join(dir, SETTINGS_FILE)
+interface SettingsState {
+  resolved: ResolvedAppSettings
+  securityError?: SettingsSecurityError
+  keyStatusOverride?: SettingsKeyStatus
+  blockWrites: boolean
 }
 
-export function loadSettings(): AppSettings {
-  // 返回浅拷贝，防止调用方静默污染缓存
-  if (cached) return { ...cached }
+export class SettingsStore {
+  private readonly settingsPath: string
+  private readonly secretStore: SecretStore
+  private readonly now: () => number
+  private cached: SettingsState | null = null
 
-  const filePath = getSettingsPath()
-  try {
-    if (fs.existsSync(filePath)) {
-      const data = fs.readFileSync(filePath, 'utf-8')
-      const parsed = { ...DEFAULT_SETTINGS, ...JSON.parse(data) }
-      cached = parsed
-      return { ...parsed }
+  constructor(options: {
+    settingsPath: string
+    secretStore: SecretStore
+    now?: () => number
+  }) {
+    this.settingsPath = options.settingsPath
+    this.secretStore = options.secretStore
+    this.now = options.now ?? Date.now
+  }
+
+  loadResolvedSettings(): ResolvedAppSettings {
+    return { ...this.loadState().resolved }
+  }
+
+  loadView(): SettingsView {
+    return toSettingsView(this.loadState())
+  }
+
+  save(update: SettingsUpdate): SettingsView {
+    const current = this.loadState()
+    if (current.blockWrites) return toSettingsView(current)
+
+    const nextResolved = applyNonSensitiveUpdate(current.resolved, update)
+    const nextSecrets = applySecretUpdate(
+      extractSecrets(current.resolved),
+      update,
+    )
+    const secretsChanged = !sameSecrets(
+      extractSecrets(current.resolved),
+      nextSecrets,
+    )
+
+    if (secretsChanged) {
+      try {
+        this.secretStore.save(nextSecrets)
+      } catch (error) {
+        const failed: SettingsState = {
+          ...current,
+          securityError: securityErrorForSave(error),
+          blockWrites: true,
+        }
+        this.cached = failed
+        return toSettingsView(failed)
+      }
     }
-  } catch (err) {
-    console.error('Failed to load settings:', err)
+
+    const resolvedWithSecrets: ResolvedAppSettings = {
+      ...nextResolved,
+      ...nextSecrets,
+    }
+
+    try {
+      writeSettingsDocument(
+        this.settingsPath,
+        createDocument(resolvedWithSecrets),
+      )
+      const saved: SettingsState = {
+        resolved: resolvedWithSecrets,
+        blockWrites: false,
+      }
+      this.cached = saved
+      return toSettingsView(saved)
+    } catch {
+      const failed: SettingsState = {
+        resolved: resolvedWithSecrets,
+        securityError: {
+          code: 'SETTINGS_WRITE_FAILED',
+          message: '设置文件写入失败，本次非敏感设置可能未保存。',
+        },
+        blockWrites: false,
+      }
+      this.cached = failed
+      return toSettingsView(failed)
+    }
   }
-  cached = { ...DEFAULT_SETTINGS }
-  return { ...cached }
+
+  private loadState(): SettingsState {
+    if (this.cached) return this.cached
+
+    if (!fs.existsSync(this.settingsPath)) {
+      const secretsResult = this.tryLoadSecrets()
+      this.cached = {
+        resolved: {
+          ...DEFAULT_RESOLVED_SETTINGS,
+          ...secretsResult.secrets,
+        },
+        securityError: secretsResult.securityError,
+        blockWrites: Boolean(secretsResult.securityError),
+      }
+      return this.cached
+    }
+
+    let raw: Record<string, unknown>
+    try {
+      const stat = fs.statSync(this.settingsPath)
+      if (stat.size > MAX_SETTINGS_FILE_BYTES) {
+        throw new Error('Settings file is too large')
+      }
+      const parsed = JSON.parse(
+        fs.readFileSync(this.settingsPath, 'utf8'),
+      ) as unknown
+      if (!isRecord(parsed)) throw new Error('Settings must be an object')
+      raw = parsed
+    } catch {
+      preserveCorruptedSettings(this.settingsPath, this.now())
+      this.cached = {
+        resolved: {
+          ...DEFAULT_RESOLVED_SETTINGS,
+          memoryEnabled: true,
+        },
+        securityError: {
+          code: 'SETTINGS_READ_FAILED',
+          message: '设置文件无法读取，原文件已保留，当前不会覆盖它。',
+        },
+        blockWrites: true,
+      }
+      return this.cached
+    }
+
+    const nonSensitive = normalizeNonSensitiveSettings(raw, true)
+    const legacySecrets = extractLegacySecrets(raw)
+    const secretLoad = this.tryLoadSecrets()
+    const mergedSecrets = mergeLegacySecrets(
+      secretLoad.secrets,
+      legacySecrets,
+    )
+    const needsSanitization =
+      raw.schemaVersion !== 2 || containsSecretFields(raw)
+    if (
+      !needsSanitization
+      && !secretLoad.securityError
+      && hasMissingPersistedSecret(raw, secretLoad.secrets)
+    ) {
+      this.cached = {
+        resolved: {
+          ...nonSensitive,
+          ...secretLoad.secrets,
+        },
+        securityError: {
+          code: 'SECRET_DECRYPT_FAILED',
+          message:
+            '设置显示密钥已配置，但加密密钥文件缺失或不完整；当前不会覆盖设置。',
+        },
+        keyStatusOverride: persistedKeyStatus(raw),
+        blockWrites: true,
+      }
+      return this.cached
+    }
+
+    if (needsSanitization) {
+      if (secretLoad.securityError) {
+        this.cached = {
+          resolved: {
+            ...nonSensitive,
+            ...mergedSecrets,
+          },
+          securityError: secretLoad.securityError,
+          blockWrites: true,
+        }
+        return this.cached
+      }
+
+      const containsPlaintext = hasAnySecret(legacySecrets)
+      if (containsPlaintext) {
+        try {
+          this.secretStore.save(mergedSecrets)
+        } catch (error) {
+          this.cached = {
+            resolved: {
+              ...nonSensitive,
+              ...mergedSecrets,
+            },
+            securityError: securityErrorForMigration(error),
+            blockWrites: true,
+          }
+          return this.cached
+        }
+      }
+
+      try {
+        writeSettingsDocument(
+          this.settingsPath,
+          createDocument({
+            ...nonSensitive,
+            ...mergedSecrets,
+          }),
+        )
+      } catch {
+        this.cached = {
+          resolved: {
+            ...nonSensitive,
+            ...mergedSecrets,
+          },
+          securityError: {
+            code: 'SECRET_MIGRATION_FAILED',
+            message:
+              '密钥已加密，但旧设置尚未完成净化；原明文文件仍保留。',
+          },
+          blockWrites: true,
+        }
+        return this.cached
+      }
+    }
+
+    this.cached = {
+      resolved: {
+        ...nonSensitive,
+        ...mergedSecrets,
+      },
+      securityError: secretLoad.securityError,
+      keyStatusOverride: secretLoad.securityError
+        ? persistedKeyStatus(raw)
+        : undefined,
+      blockWrites: Boolean(secretLoad.securityError),
+    }
+    return this.cached
+  }
+
+  private tryLoadSecrets(): {
+    secrets: StoredSecrets
+    securityError?: SettingsSecurityError
+  } {
+    try {
+      return { secrets: this.secretStore.load() }
+    } catch (error) {
+      return {
+        secrets: { ...EMPTY_SECRETS },
+        securityError: securityErrorForLoad(error),
+      }
+    }
+  }
 }
 
-export function saveSettings(settings: Partial<AppSettings>): AppSettings {
-  const current = loadSettings()
-  const updated = { ...current, ...settings }
-  const filePath = getSettingsPath()
-  try {
-    fs.writeFileSync(filePath, JSON.stringify(updated, null, 2), 'utf-8')
-    cached = updated // 磁盘写入成功后才更新缓存
-    return { ...updated }
-  } catch (err) {
-    console.error('Failed to save settings:', err)
-    // 写入失败时返回旧值，调用方可据此判断持久化是否成功
+let defaultStore: SettingsStore | null = null
+
+function getDefaultStore(): SettingsStore {
+  if (defaultStore) return defaultStore
+
+  const directory = path.join(app.getPath('userData'), APP_DATA_DIR)
+  const crypto: SecretCrypto = {
+    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
+    encryptString: (plaintext) => safeStorage.encryptString(plaintext),
+    decryptString: (encrypted) => safeStorage.decryptString(encrypted),
+  }
+  defaultStore = new SettingsStore({
+    settingsPath: path.join(directory, SETTINGS_FILE),
+    secretStore: new SecretStore({
+      filePath: path.join(directory, 'secrets.dat'),
+      crypto,
+    }),
+  })
+  return defaultStore
+}
+
+/** Internal settings with resolved secrets. Never return this value to renderer code. */
+export function loadResolvedSettings(): ResolvedAppSettings {
+  return getDefaultStore().loadResolvedSettings()
+}
+
+/** Compatibility alias for existing main-process callers. */
+export function loadSettings(): ResolvedAppSettings {
+  return loadResolvedSettings()
+}
+
+export function loadSettingsView(): SettingsView {
+  return getDefaultStore().loadView()
+}
+
+export function saveSettings(
+  settings: SettingsUpdate | Partial<AppSettings>,
+): SettingsView {
+  return getDefaultStore().save(settings as SettingsUpdate)
+}
+
+function normalizeNonSensitiveSettings(
+  raw: Record<string, unknown>,
+  existingInstallation: boolean,
+): NonSensitiveSettings {
+  const result = {
+    ...DEFAULT_RESOLVED_SETTINGS,
+    memoryEnabled: existingInstallation,
+  } as NonSensitiveSettings
+
+  for (const key of NON_SENSITIVE_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(raw, key)) continue
+    const value = raw[key]
+    if (isValidSettingValue(key, value)) {
+      ;(result as Record<string, unknown>)[key] = value
+    }
+  }
+  return result
+}
+
+function applyNonSensitiveUpdate(
+  current: ResolvedAppSettings,
+  update: SettingsUpdate,
+): NonSensitiveSettings {
+  const result = { ...current } as NonSensitiveSettings
+  const raw = update as Record<string, unknown>
+  for (const key of NON_SENSITIVE_KEYS) {
+    if (!Object.prototype.hasOwnProperty.call(raw, key)) continue
+    const value = raw[key]
+    if (isValidSettingValue(key, value)) {
+      ;(result as Record<string, unknown>)[key] = value
+    }
+  }
+  return result
+}
+
+function isValidSettingValue(
+  key: (typeof NON_SENSITIVE_KEYS)[number],
+  value: unknown,
+): boolean {
+  if (key === 'theme') return value === 'light' || value === 'dark'
+  if (key === 'ttsEngine') {
+    return value === 'gpt-sovits' || value === 'genie'
+  }
+  if (key === 'vectorWeight') {
+    return (
+      typeof value === 'number' &&
+      Number.isFinite(value) &&
+      value >= 0 &&
+      value <= 1
+    )
+  }
+  if (key === 'speedFactor') {
+    return (
+      typeof value === 'number' &&
+      Number.isFinite(value) &&
+      value >= 0.5 &&
+      value <= 2
+    )
+  }
+
+  const defaultValue = DEFAULT_RESOLVED_SETTINGS[key]
+  return typeof value === typeof defaultValue
+}
+
+function applySecretUpdate(
+  current: StoredSecrets,
+  update: SettingsUpdate,
+): StoredSecrets {
+  return {
+    apiKey: update.clearApiKey
+      ? ''
+      : replacementOrCurrent(update.apiKey, current.apiKey),
+    tavilyApiKey: update.clearTavilyApiKey
+      ? ''
+      : replacementOrCurrent(update.tavilyApiKey, current.tavilyApiKey),
+    embeddingApiKey: update.clearEmbeddingApiKey
+      ? ''
+      : replacementOrCurrent(
+          update.embeddingApiKey,
+          current.embeddingApiKey,
+        ),
+  }
+}
+
+function replacementOrCurrent(
+  replacement: string | undefined,
+  current: string,
+): string {
+  if (typeof replacement !== 'string' || replacement.trim() === '') {
     return current
   }
+  return replacement.trim()
+}
+
+function extractLegacySecrets(raw: Record<string, unknown>): StoredSecrets {
+  return {
+    apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
+    tavilyApiKey:
+      typeof raw.tavilyApiKey === 'string' ? raw.tavilyApiKey : '',
+    embeddingApiKey:
+      typeof raw.embeddingApiKey === 'string' ? raw.embeddingApiKey : '',
+  }
+}
+
+function extractSecrets(settings: ResolvedAppSettings): StoredSecrets {
+  return {
+    apiKey: settings.apiKey,
+    tavilyApiKey: settings.tavilyApiKey,
+    embeddingApiKey: settings.embeddingApiKey,
+  }
+}
+
+function mergeLegacySecrets(
+  encrypted: StoredSecrets,
+  legacy: StoredSecrets,
+): StoredSecrets {
+  return {
+    apiKey: legacy.apiKey || encrypted.apiKey,
+    tavilyApiKey: legacy.tavilyApiKey || encrypted.tavilyApiKey,
+    embeddingApiKey:
+      legacy.embeddingApiKey || encrypted.embeddingApiKey,
+  }
+}
+
+function containsSecretFields(raw: Record<string, unknown>): boolean {
+  return (
+    Object.prototype.hasOwnProperty.call(raw, 'apiKey') ||
+    Object.prototype.hasOwnProperty.call(raw, 'tavilyApiKey') ||
+    Object.prototype.hasOwnProperty.call(raw, 'embeddingApiKey')
+  )
+}
+
+function hasAnySecret(secrets: StoredSecrets): boolean {
+  return Boolean(
+    secrets.apiKey ||
+      secrets.tavilyApiKey ||
+      secrets.embeddingApiKey,
+  )
+}
+
+function sameSecrets(left: StoredSecrets, right: StoredSecrets): boolean {
+  return (
+    left.apiKey === right.apiKey &&
+    left.tavilyApiKey === right.tavilyApiKey &&
+    left.embeddingApiKey === right.embeddingApiKey
+  )
+}
+
+function createDocument(
+  resolved: ResolvedAppSettings,
+): SettingsDocumentV2 {
+  const nonSensitive = {} as NonSensitiveSettings
+  for (const key of NON_SENSITIVE_KEYS) {
+    ;(nonSensitive as Record<string, unknown>)[key] = resolved[key]
+  }
+  return {
+    schemaVersion: 2,
+    ...nonSensitive,
+    ...keyStatus(resolved),
+  }
+}
+
+function toSettingsView(state: SettingsState): SettingsView {
+  const view: SettingsView = {
+    ...createDocument(state.resolved),
+    ...state.keyStatusOverride,
+  }
+  if (state.securityError) {
+    view.securityError = { ...state.securityError }
+  }
+  return view
+}
+
+function persistedKeyStatus(
+  raw: Record<string, unknown>,
+): SettingsKeyStatus {
+  return {
+    hasApiKey: raw.hasApiKey === true,
+    hasTavilyApiKey: raw.hasTavilyApiKey === true,
+    hasEmbeddingApiKey: raw.hasEmbeddingApiKey === true,
+  }
+}
+
+function hasMissingPersistedSecret(
+  raw: Record<string, unknown>,
+  secrets: StoredSecrets,
+): boolean {
+  const persisted = persistedKeyStatus(raw)
+  return (
+    (persisted.hasApiKey && secrets.apiKey.length === 0)
+    || (
+      persisted.hasTavilyApiKey
+      && secrets.tavilyApiKey.length === 0
+    )
+    || (
+      persisted.hasEmbeddingApiKey
+      && secrets.embeddingApiKey.length === 0
+    )
+  )
+}
+
+function keyStatus(settings: ResolvedAppSettings): SettingsKeyStatus {
+  return {
+    hasApiKey: settings.apiKey.length > 0,
+    hasTavilyApiKey: settings.tavilyApiKey.length > 0,
+    hasEmbeddingApiKey: settings.embeddingApiKey.length > 0,
+  }
+}
+
+function writeSettingsDocument(
+  filePath: string,
+  document: SettingsDocumentV2,
+): void {
+  const directory = path.dirname(filePath)
+  fs.mkdirSync(directory, { recursive: true })
+  const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
+
+  try {
+    fs.writeFileSync(
+      temporaryPath,
+      JSON.stringify(document, null, 2),
+      'utf8',
+    )
+    fs.renameSync(temporaryPath, filePath)
+  } catch (error) {
+    try {
+      fs.unlinkSync(temporaryPath)
+    } catch {
+      // The temporary file may not have been created.
+    }
+    throw error
+  }
+}
+
+function preserveCorruptedSettings(filePath: string, timestamp: number): void {
+  try {
+    fs.copyFileSync(filePath, `${filePath}.corrupt-${timestamp}`)
+  } catch {
+    // The primary rule is to avoid overwriting the unreadable source.
+  }
+}
+
+function securityErrorForLoad(error: unknown): SettingsSecurityError {
+  if (error instanceof SecretStoreError) {
+    if (error.code === 'encryption_unavailable') {
+      return {
+        code: 'SECURE_STORAGE_UNAVAILABLE',
+        message: 'Windows 安全存储当前不可用，已保存密钥无法读取。',
+      }
+    }
+    if (error.code === 'decrypt_failed') {
+      return {
+        code: 'SECRET_DECRYPT_FAILED',
+        message: '已保存密钥无法解密，请勿覆盖原密钥文件。',
+      }
+    }
+  }
+  return {
+    code: 'SECRET_DECRYPT_FAILED',
+    message: '加密密钥文件无法读取，请勿覆盖原文件。',
+  }
+}
+
+function securityErrorForMigration(error: unknown): SettingsSecurityError {
+  if (
+    error instanceof SecretStoreError &&
+    error.code === 'encryption_unavailable'
+  ) {
+    return {
+      code: 'SECURE_STORAGE_UNAVAILABLE',
+      message:
+        'Windows 安全存储当前不可用，旧版明文密钥尚未迁移且不会被删除。',
+    }
+  }
+  return {
+    code: 'SECRET_MIGRATION_FAILED',
+    message: '密钥迁移失败，旧版明文设置仍保留且不会被覆盖。',
+  }
+}
+
+function securityErrorForSave(error: unknown): SettingsSecurityError {
+  if (
+    error instanceof SecretStoreError &&
+    error.code === 'encryption_unavailable'
+  ) {
+    return {
+      code: 'SECURE_STORAGE_UNAVAILABLE',
+      message: 'Windows 安全存储当前不可用，本次设置未保存。',
+    }
+  }
+  return {
+    code: 'SECRET_MIGRATION_FAILED',
+    message: '密钥加密失败，本次设置未保存。',
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
