@@ -1,0 +1,22 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "isolatedModules": false,
+    "noEmit": false,
+    "outDir": ".cache/tests",
+    "rootDir": "."
+  },
+  "include": [
+    "src/shared/**/*.ts",
+    "src/main/conversation/**/*.ts",
+    "src/main/windows/**/*.ts",
+    "src/main/security/**/*.ts",
+    "src/main/memory/**/*.ts",
+    "src/renderer/hooks/audioRunQueue.ts",
+    "src/renderer/store/conversationReducer.ts",
+    "tests/**/*.ts"
+  ],
+  "exclude": ["node_modules", "out", "dist"]
+}
