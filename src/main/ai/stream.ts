@@ -16,9 +16,70 @@ import type { AppSettings } from '../../shared/types'
 import type { MemoryFact } from '../memory'
 import type { RuntimeToolUpdate } from '../../shared/conversation'
 
-interface ParsedToolCall {
+export interface ToolInvocation {
+  id: string
+  source: 'structured' | 'dsml'
   name: string
   args: Record<string, string>
+}
+
+export interface StreamModelToolCall {
+  id: string
+  type: 'function'
+  function: {
+    name: string
+    arguments: string
+  }
+}
+
+export type StreamModelMessage =
+  | {
+      role: 'system' | 'user'
+      content: string
+    }
+  | {
+      role: 'assistant'
+      content: string | null
+      tool_calls?: StreamModelToolCall[]
+    }
+  | {
+      role: 'tool'
+      content: string
+      tool_call_id: string
+    }
+
+export interface StreamModelRequest {
+  model: string
+  messages: StreamModelMessage[]
+}
+
+export interface StreamModelChunk {
+  choices?: Array<{
+    delta?: {
+      content?: string | null
+      tool_calls?: Array<{
+        index?: number
+        id?: string
+        function?: {
+          name?: string
+          arguments?: string
+        }
+      }>
+    }
+  }>
+}
+
+export interface StreamResponseAdapters {
+  createStream(
+    request: StreamModelRequest,
+    settings: AppSettings,
+    signal: AbortSignal,
+  ): Promise<AsyncIterable<StreamModelChunk>>
+  executeTool(
+    toolCall: Readonly<ToolInvocation>,
+    options: StreamResponseOptions,
+  ): Promise<string>
+  createId(prefix: string): string
 }
 
 export interface StreamResponseOptions {
@@ -31,64 +92,78 @@ export interface StreamResponseOptions {
 }
 
 type HistoryMessage = {
-  role: string
+  role: 'system' | 'user' | 'assistant'
   content: string
-  tool_calls?: unknown[]
-  tool_call_id?: string
 }
 
 function throwIfCancelled(signal: AbortSignal): void {
   if (!signal.aborted) return
-  const reason = signal.reason
+  const reason: unknown = signal.reason
   if (reason instanceof Error) throw reason
   throw new ConversationCancelledError()
 }
 
-export async function streamResponse(
+export function createStreamResponder(
+  adapters: StreamResponseAdapters,
+): (
   userMessage: string,
   history: HistoryMessage[],
   relevantFacts: MemoryFact[],
   options: StreamResponseOptions,
-): Promise<string> {
-  const { signal, settings } = options
-  throwIfCancelled(signal)
-  if (!settings.apiKey) throw new Error('API key is not configured')
+) => Promise<string> {
+  return async (
+    userMessage,
+    history,
+    relevantFacts,
+    options,
+  ): Promise<string> => {
+    const { signal, settings } = options
+    throwIfCancelled(signal)
+    if (!settings.apiKey) throw new Error('API key is not configured')
 
-  const client = getOrCreateClient(settings)
-  const systemPrompt = buildSystemPrompt(settings, relevantFacts)
-  const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
-    { role: 'system', content: systemPrompt },
-    ...history.map((item) => {
-      const message: OpenAI.Chat.Completions.ChatCompletionMessageParam = {
-        role: item.role as 'user',
-        content: item.content,
-      }
-      if (item.tool_calls) {
-        ;(message as unknown as OpenAI.Chat.Completions.ChatCompletionAssistantMessageParam).tool_calls =
-          item.tool_calls as OpenAI.Chat.Completions.ChatCompletionMessageToolCall[]
-      }
-      if (item.tool_call_id) {
-        ;(message as unknown as OpenAI.Chat.Completions.ChatCompletionToolMessageParam).tool_call_id =
-          item.tool_call_id
-      }
-      return message
-    }),
-    { role: 'user', content: userMessage },
-  ]
+    const systemPrompt = buildSystemPrompt(settings, relevantFacts)
+    const messages: StreamModelMessage[] = [
+      { role: 'system', content: systemPrompt },
+      ...history.map(toModelHistoryMessage),
+      { role: 'user', content: userMessage },
+    ]
 
-  try {
-    return await doStreamLoop(client, messages, options)
-  } catch (error) {
-    if (signal.aborted || isConversationCancelled(error)) {
-      throw new ConversationCancelledError()
+    try {
+      return await doStreamLoop(adapters, messages, options)
+    } catch (error) {
+      if (signal.aborted || isConversationCancelled(error)) {
+        throw new ConversationCancelledError()
+      }
+      return handleStreamError(error, settings)
     }
-    return handleStreamError(error, settings)
   }
 }
 
+const productionAdapters: StreamResponseAdapters = {
+  createStream: async (request, settings, signal) => {
+    const client = getOrCreateClient(settings)
+    return await client.chat.completions.create(
+      {
+        model: request.model,
+        messages:
+          request.messages as OpenAI.Chat.Completions.ChatCompletionMessageParam[],
+        stream: true,
+        tools: FUNCTION_DEFINITIONS as never,
+        temperature: 0.8,
+        max_tokens: 2_048,
+      },
+      { signal },
+    )
+  },
+  executeTool: executeProductionTool,
+  createId: createLocalId,
+}
+
+export const streamResponse = createStreamResponder(productionAdapters)
+
 async function doStreamLoop(
-  client: OpenAI,
-  messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
+  adapters: StreamResponseAdapters,
+  messages: StreamModelMessage[],
   options: StreamResponseOptions,
 ): Promise<string> {
   let allText = ''
@@ -97,12 +172,13 @@ async function doStreamLoop(
   for (let round = 0; round < maxRounds; round += 1) {
     throwIfCancelled(options.signal)
     let visibleText: string
-    let toolCalls: ParsedToolCall[]
+    let toolCalls: ToolInvocation[]
     try {
-      const result = await streamOneRound(client, messages, options)
+      const result = await streamOneRound(adapters, messages, options)
       visibleText = result.visibleText
       toolCalls = result.toolCalls
     } catch (error) {
+      if (isConversationCancelled(error)) throw error
       throwIfCancelled(options.signal)
       if (allText) break
       throw error
@@ -112,33 +188,58 @@ async function doStreamLoop(
     if (toolCalls.length === 0) break
 
     let toolResults = ''
+    const completedTools: Array<{
+      call: ToolInvocation
+      result: string
+    }> = []
     for (const toolCall of toolCalls) {
       throwIfCancelled(options.signal)
-      const toolId = `tool_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
       options.onTool?.({
-        id: toolId,
+        id: toolCall.id,
         name: toolCall.name,
         arguments: toolCall.args,
         status: 'running',
       })
-      const result = await executeTool(toolCall, options)
+      const result = await executeTool(adapters, toolCall, options)
+      throwIfCancelled(options.signal)
       options.onTool?.({
-        id: toolId,
+        id: toolCall.id,
         name: toolCall.name,
         arguments: toolCall.args,
         result,
         status: 'done',
       })
+      completedTools.push({ call: toolCall, result })
       toolResults += `\n[${toolCall.name} 结果]\n${result}\n`
     }
 
     const maxToolResultChars = 3_000
+    const transcriptTools = limitToolResults(
+      completedTools,
+      maxToolResultChars,
+    )
     if (toolResults.length > maxToolResultChars) {
       toolResults =
         `${toolResults.slice(0, maxToolResultChars)}...(结果太长，已截断)`
     }
+    if (!toolCalls.some((toolCall) => toolCall.source === 'structured')) {
+      if (visibleText) {
+        messages.push({
+          role: 'assistant',
+          content: visibleText,
+        })
+      }
+      messages.push({
+        role: 'user',
+        content:
+          `[查到的内容]${toolResults}`
+          + '\n把这些信息整理一下，用你自己的话告诉旅行者。',
+      })
+      continue
+    }
+
     const toolCallsForHistory = toolCalls.map((toolCall) => ({
-      id: `call_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: toolCall.id,
       type: 'function' as const,
       function: {
         name: toolCall.name,
@@ -150,52 +251,98 @@ async function doStreamLoop(
       content: visibleText || null,
       tool_calls: toolCallsForHistory,
     })
-    messages.push({
-      role: 'user',
-      content: `[查到的内容]${toolResults}\n把这些信息整理一下，用你自己的话告诉旅行者。`,
-    })
+    for (const completed of transcriptTools) {
+      messages.push({
+        role: 'tool',
+        content: completed.result,
+        tool_call_id: completed.call.id,
+      })
+    }
   }
 
   return allText
 }
 
+function limitToolResults(
+  tools: ReadonlyArray<{
+    call: ToolInvocation
+    result: string
+  }>,
+  maxChars: number,
+): Array<{
+  call: ToolInvocation
+  result: string
+}> {
+  const truncationSuffix = '...(结果太长，已截断)'
+  const minimumUsefulChars = 64
+  let remaining = maxChars
+
+  return tools.map((tool, index) => {
+    const reservedForLater = tools
+      .slice(index + 1)
+      .reduce(
+        (total, later) =>
+          total + Math.min(later.result.length, minimumUsefulChars),
+        0,
+      )
+    const available = Math.max(0, remaining - reservedForLater)
+    let result = tool.result
+    if (result.length > available) {
+      result =
+        available > truncationSuffix.length
+          ? `${result.slice(0, available - truncationSuffix.length)}${truncationSuffix}`
+          : result.slice(0, available)
+    }
+    remaining -= result.length
+    return { call: tool.call, result }
+  })
+}
+
 async function executeTool(
-  toolCall: ParsedToolCall,
+  adapters: StreamResponseAdapters,
+  toolCall: ToolInvocation,
   options: StreamResponseOptions,
 ): Promise<string> {
   try {
-    switch (toolCall.name) {
-      case 'web_search': {
-        const query = toolCall.args.query
-        if (!query) return '搜索参数无效'
-        return (
-          (await executeWebSearch(
-            query,
-            options.signal,
-            options.settings,
-          ))
-          || '搜索未返回结果'
-        )
-      }
-      case 'fetch_webpage': {
-        const url = toolCall.args.url
-        if (!url) return 'URL 参数无效'
-        return await executeFetchWebpage(url, options.signal)
-      }
-      case 'open_webpage': {
-        const url = normalizeWebpageUrl(toolCall.args.url)
-        if (!url) return 'URL 参数无效'
-        if (!options.authorizeOpenWebpage) return '网页访问未获授权'
-        await options.authorizeOpenWebpage(url)
-        throwIfCancelled(options.signal)
-        return await executeOpenWebpage(url)
-      }
-      default:
-        return `未知工具: ${toolCall.name}`
-    }
+    return await adapters.executeTool(toolCall, options)
   } catch (error) {
     if (options.signal.aborted || isConversationCancelled(error)) throw error
     return '工具执行失败，请稍后重试。'
+  }
+}
+
+async function executeProductionTool(
+  toolCall: Readonly<ToolInvocation>,
+  options: StreamResponseOptions,
+): Promise<string> {
+  switch (toolCall.name) {
+    case 'web_search': {
+      const query = toolCall.args.query
+      if (!query) return '搜索参数无效'
+      return (
+        (await executeWebSearch(
+          query,
+          options.signal,
+          options.settings,
+        ))
+        || '搜索未返回结果'
+      )
+    }
+    case 'fetch_webpage': {
+      const url = toolCall.args.url
+      if (!url) return 'URL 参数无效'
+      return await executeFetchWebpage(url, options.signal)
+    }
+    case 'open_webpage': {
+      const url = normalizeWebpageUrl(toolCall.args.url)
+      if (!url) return 'URL 参数无效'
+      if (!options.authorizeOpenWebpage) return '网页访问未获授权'
+      await options.authorizeOpenWebpage(url)
+      throwIfCancelled(options.signal)
+      return await executeOpenWebpage(url)
+    }
+    default:
+      return `未知工具: ${toolCall.name}`
   }
 }
 
@@ -213,27 +360,27 @@ function normalizeWebpageUrl(value: string | undefined): string | null {
 }
 
 async function streamOneRound(
-  client: OpenAI,
-  messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
+  adapters: StreamResponseAdapters,
+  messages: StreamModelMessage[],
   options: StreamResponseOptions,
-): Promise<{ visibleText: string; toolCalls: ParsedToolCall[] }> {
-  const stream = await client.chat.completions.create(
+): Promise<{ visibleText: string; toolCalls: ToolInvocation[] }> {
+  const stream = await adapters.createStream(
     {
       model: options.settings.model,
       messages,
-      stream: true,
-      tools: FUNCTION_DEFINITIONS as never,
-      temperature: 0.8,
-      max_tokens: 2_048,
     },
-    { signal: options.signal },
+    options.settings,
+    options.signal,
   )
+  throwIfCancelled(options.signal)
 
   let rawText = ''
   let sentCleanLength = 0
   const tokenSink = createTokenSink({
-    onToken: options.onToken,
-    onSentence: options.onSentence,
+    onToken: (token) => options.onToken(token),
+    onSentence: options.onSentence
+      ? (sentence) => options.onSentence?.(sentence)
+      : undefined,
   })
   const structuredToolCalls: Array<{
     id: string
@@ -278,12 +425,11 @@ async function streamOneRound(
     }
   }
 
+  throwIfCancelled(options.signal)
   tokenSink.finish()
   const cleanText = stripDSML(rawText).trim()
-  const toolCalls = parseDSMLToolCalls(rawText)
-  const seen = new Set(
-    toolCalls.map((call) => `${call.name}:${JSON.stringify(call.args)}`),
-  )
+  const toolCalls: ToolInvocation[] = []
+  const seen = new Set<string>()
   for (const toolCall of structuredToolCalls) {
     if (!toolCall.function.name) continue
     let args: Record<string, string> = {}
@@ -292,10 +438,24 @@ async function streamOneRound(
     } catch {
       // Invalid tool arguments are represented as an empty object.
     }
-    const key = `${toolCall.function.name}:${JSON.stringify(args)}`
+    const key = toolCallKey(toolCall.function.name, args)
+    seen.add(key)
+    toolCalls.push({
+      id: toolCall.id || adapters.createId('call'),
+      source: 'structured',
+      name: toolCall.function.name,
+      args,
+    })
+  }
+  for (const toolCall of parseDSMLToolCalls(rawText)) {
+    const key = toolCallKey(toolCall.name, toolCall.args)
     if (seen.has(key)) continue
     seen.add(key)
-    toolCalls.push({ name: toolCall.function.name, args })
+    toolCalls.push({
+      id: adapters.createId('call'),
+      source: 'dsml',
+      ...toolCall,
+    })
   }
   return { visibleText: cleanText, toolCalls }
 }
@@ -321,8 +481,10 @@ export function stripDSML(text: string): string {
     .replace(/\n{3,}/g, '\n\n')
 }
 
-export function parseDSMLToolCalls(text: string): ParsedToolCall[] {
-  const calls: ParsedToolCall[] = []
+export function parseDSMLToolCalls(
+  text: string,
+): Array<{ name: string; args: Record<string, string> }> {
+  const calls: Array<{ name: string; args: Record<string, string> }> = []
   const invokePattern =
     /<\|DSML\|invoke\s+name="([^"]*)"[^>]*>([\s\S]*?)<\/\|DSML\|invoke>/g
   let invokeMatch: RegExpExecArray | null
@@ -337,6 +499,31 @@ export function parseDSMLToolCalls(text: string): ParsedToolCall[] {
     if (invokeMatch[1]) calls.push({ name: invokeMatch[1], args })
   }
   return calls
+}
+
+function toModelHistoryMessage(item: HistoryMessage): StreamModelMessage {
+  if (item.role === 'system') {
+    return { role: 'system', content: item.content }
+  }
+  if (item.role === 'assistant') {
+    return { role: 'assistant', content: item.content }
+  }
+  return { role: 'user', content: item.content }
+}
+
+function createLocalId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+}
+
+function toolCallKey(
+  name: string,
+  args: Record<string, string>,
+): string {
+  const sortedArgs = Object.fromEntries(
+    Object.entries(args).sort(([left], [right]) =>
+      left.localeCompare(right)),
+  )
+  return `${name}:${JSON.stringify(sortedArgs)}`
 }
 
 function handleStreamError(error: unknown, settings: AppSettings): never {

@@ -111,17 +111,7 @@ async function generateConversationReply(
   if (!settings.apiKey) throw new Error('API key is not configured')
   const memory = createRunMemory(settings as ResolvedAppSettings)
 
-  const recentMessages = context.history
-    .filter(
-      (message) =>
-        message.role !== 'system'
-        && !message.isStreaming,
-    )
-    .slice(-12)
-    .map((message) => ({
-      role: message.role,
-      content: message.content,
-    }))
+  const recentMessages = buildModelHistory(context.history).slice(-12)
 
   let relevantFacts: MemoryFact[] = []
   if (settings.memoryEnabled) {
@@ -144,10 +134,12 @@ async function generateConversationReply(
   const agentOptions = {
     settings: settings as ResolvedAppSettings,
     signal: context.rootAbortSignal,
-    onToken: context.emitToken,
+    onToken: (token: string) => context.emitToken(token),
     onSentence: sentenceCallback,
-    onTool: context.emitTool,
-    authorizeOpenWebpage: context.requestWebpageAuthorization,
+    onTool: (update: Parameters<RunContext['emitTool']>[0]) =>
+      context.emitTool(update),
+    authorizeOpenWebpage: (url: string) =>
+      context.requestWebpageAuthorization(url),
   }
 
   let response: string | null = null
@@ -174,10 +166,11 @@ async function generateConversationReply(
       {
         settings: settings as ResolvedAppSettings,
         signal: context.rootAbortSignal,
-        onToken: context.emitToken,
+        onToken: (token) => context.emitToken(token),
         onSentence: sentenceCallback,
-        onTool: context.emitTool,
-        authorizeOpenWebpage: context.requestWebpageAuthorization,
+        onTool: (update) => context.emitTool(update),
+        authorizeOpenWebpage: (url) =>
+          context.requestWebpageAuthorization(url),
       },
     )
   }
@@ -303,35 +296,28 @@ function createRunMemory(settings: ResolvedAppSettings) {
   }
 }
 
-function buildModelHistory(
+export function buildModelHistory(
   history: ReadonlyArray<Readonly<Message>>,
-): Array<{
-  role: string
-  content: string
-  tool_calls?: Array<{
-    id: string
-    type: 'function'
-    function: { name: string; arguments: string }
-  }>
-}> {
+): Array<{ role: 'user' | 'assistant'; content: string }> {
   return history
     .filter(
-      (message) =>
-        message.role !== 'system'
-        && !message.isStreaming,
+      (
+        message,
+      ): message is Readonly<Message> & {
+        role: 'user' | 'assistant'
+      } =>
+        (message.role === 'user' || message.role === 'assistant')
+        && !message.isStreaming
+        && (
+          message.role === 'user'
+          || message.finishReason === undefined
+          || message.finishReason === 'completed'
+        ),
     )
     .slice(-MAX_MODEL_HISTORY)
     .map((message) => ({
       role: message.role,
       content: message.content,
-      tool_calls: message.toolCalls?.map((tool) => ({
-        id: tool.id,
-        type: 'function' as const,
-        function: {
-          name: tool.name,
-          arguments: JSON.stringify(tool.arguments),
-        },
-      })),
     }))
 }
 
