@@ -1,6 +1,6 @@
 {
   "name": "ai-companion",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "kkwz-1 <297120789+kkwz-1@users.noreply.github.com>",
   "description": "桌面 AI 虚拟伙伴 - 陪你聊天、帮你搜索",
   "main": "./out/main/index.js",

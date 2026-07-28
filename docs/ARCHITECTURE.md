@@ -23,7 +23,7 @@ flowchart LR
 - 根 `AbortSignal`；
 - token、工具、句子和网页授权 seam。
 
-新建或切换会话时，当前运行会被 tombstone，立即保存部分回复为 `finishReason: "cancelled"`，并最多等待 2 秒让 adapter 清理。即使 adapter 忽略取消，后续 token、工具状态和终态也无法写入新会话。
+新建或切换会话时，当前运行会立即进入 finalized 状态，保存部分回复为 `finishReason: "cancelled"`，并最多等待 2 秒让 adapter 清理。即使 adapter 忽略取消，`activeRun` 身份、finalized 状态和根 `AbortSignal` 也会共同阻止后续 token、工具状态和终态写入新会话。
 
 终态顺序固定为：
 
@@ -53,10 +53,15 @@ Sandboxed preload 必须构建为自包含单文件。`npm run build` 会拒绝�
 
 ## Adapter 边界
 
-- AI：固定设置快照与根取消信号，Agent 可恢复错误可退回直接生成；取消错误不可降级。
+- AI：固定设置快照与根取消信号，Agent 可恢复错误可退回直接生成；取消错误不可降级。模型流与工具执行位于可注入的内部 seam，测试使用确定性 fake adapter。
+- 工具 transcript：结构化调用保留 provider 原始 ID，并按 `assistant.tool_calls` 后逐条 `tool` 结果组装；DSML-only 模型走文本兼容路径，混合调用去重后优先结构化结果。
 - 网页：DNS 全结果验证、固定公网地址连接、每跳重验。
 - 设置：`safeStorage` crypto seam 与原子文件 seam。
 - 记忆：store/retriever/extractor seam，可用确定性 fake 测试。
 - TTS：Agent 和直接生成共用 token/sentence sink；audio 带 `runId`，reset 使异步 decode 失效。
+
+持久化消息中的 `toolCalls` 是 renderer 展示元数据。模型历史只重放已完成的 user/assistant 文本，因此旧工具卡可以继续显示，却不会在下一轮生成缺少结果的 `assistant.tool_calls`。
+
+网页抓取保持 HTML-only 策略，只接受 `text/html`；`application/xhtml+xml` 会被明确拒绝。
 
 接口测试集中在 `tests/`，不依赖真实用户目录或真实 API。
