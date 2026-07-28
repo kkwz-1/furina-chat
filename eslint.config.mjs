@@ -1,4 +1,5 @@
 import eslint from '@eslint/js'
+import reactHooks from 'eslint-plugin-react-hooks'
 import tseslint from 'typescript-eslint'
 
 export default tseslint.config(
@@ -14,7 +15,7 @@ export default tseslint.config(
     ],
   },
   eslint.configs.recommended,
-  ...tseslint.configs.recommended,
+  ...tseslint.configs.recommendedTypeChecked,
   {
     files: ['src/**/*.{ts,tsx}', 'tests/**/*.ts'],
     languageOptions: {
@@ -24,7 +25,6 @@ export default tseslint.config(
       },
     },
     rules: {
-      '@typescript-eslint/no-explicit-any': 'off',
       '@typescript-eslint/no-unused-vars': [
         'error',
         {
@@ -34,6 +34,16 @@ export default tseslint.config(
         },
       ],
       'no-console': 'off',
+    },
+  },
+  {
+    files: ['src/renderer/**/*.{ts,tsx}'],
+    plugins: {
+      'react-hooks': reactHooks,
+    },
+    rules: {
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'error',
     },
   },
   {
@@ -47,8 +57,10 @@ export default tseslint.config(
     },
   },
   {
-    files: ['*.{js,mjs,cjs}', '*.config.{js,mjs,cjs,ts}'],
+    files: ['**/*.{js,mjs,cjs}', '**/*.config.{js,mjs,cjs,ts}'],
+    ...tseslint.configs.disableTypeChecked,
     languageOptions: {
+      ...tseslint.configs.disableTypeChecked.languageOptions,
       globals: {
         __dirname: 'readonly',
         module: 'readonly',

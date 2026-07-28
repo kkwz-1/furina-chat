@@ -181,7 +181,6 @@ function freezeRunContext(context: Omit<
 
 class ConversationRuntimeImpl implements ConversationRuntime {
   private readonly listeners = new Set<(update: ConversationUpdate) => void>()
-  private readonly tombstones = new Set<string>()
   private readonly pendingAuthorizations = new Map<string, PendingAuthorization>()
   private commandTail: Promise<void> = Promise.resolve()
   private revision = 0
@@ -404,7 +403,9 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     try {
       task = Promise.resolve(this.dependencies.generate(context))
     } catch (error) {
-      task = Promise.reject(error)
+      task = Promise.reject(
+        error instanceof Error ? error : new Error('Generation failed'),
+      )
     }
     run.generationTask = task
 
@@ -564,7 +565,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   private async cancelActiveRun(): Promise<PublicFailure | null> {
     const run = this.activeRun
     if (!run) return null
-    this.tombstones.add(run.publicRun.runId)
     run.publicRun.phase = 'cancelling'
     run.controller.abort(new ConversationCancelledError())
     this.rejectRunAuthorizations(run.publicRun.runId)
@@ -800,7 +800,6 @@ class ConversationRuntimeImpl implements ConversationRuntime {
   private isLive(run: InternalRun): boolean {
     return (
       !run.finalized
-      && !this.tombstones.has(run.publicRun.runId)
       && this.activeRun === run
       && !run.controller.signal.aborted
     )

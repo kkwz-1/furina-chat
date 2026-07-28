@@ -48,7 +48,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
 
   useEffect(() => {
     if (isOpen) {
-      window.api.getSettings().then((s) => {
+      void window.api.getSettings().then((s) => {
         setBaseURL(s.baseURL || '')
         setApiKey('')
         setTavilyApiKey('')
@@ -182,7 +182,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
             configured={hasApiKey}
             clearPending={clearApiKey}
             onClear={() => setClearApiKey((value) => !value)}
-            onTest={() => handleTest('chat')} testing={testing['chat']} testResult={testResults['chat']}
+            onTest={() => { void handleTest('chat') }} testing={testing['chat']} testResult={testResults['chat']}
           />
           <InputField
             label="Tavily API Key" value={tavilyApiKey}
@@ -200,7 +200,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
             configured={hasTavilyApiKey}
             clearPending={clearTavilyApiKey}
             onClear={() => setClearTavilyApiKey((value) => !value)}
-            onTest={() => handleTest('tavily')} testing={testing['tavily']} testResult={testResults['tavily']}
+            onTest={() => { void handleTest('tavily') }} testing={testing['tavily']} testResult={testResults['tavily']}
           />
           <InputField
             label="模型名称" value={model} onChange={setModel}
@@ -282,7 +282,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
                 configured={hasEmbeddingApiKey}
                 clearPending={clearEmbeddingApiKey}
                 onClear={() => setClearEmbeddingApiKey((value) => !value)}
-                onTest={() => handleTest('embedding')} testing={testing['embedding']} testResult={testResults['embedding']}
+                onTest={() => { void handleTest('embedding') }} testing={testing['embedding']} testResult={testResults['embedding']}
               />
               <InputField
                 label="嵌入地址" value={embeddingBaseURL} onChange={setEmbeddingBaseURL}
@@ -402,7 +402,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
             )}
           </div>
           <button
-            onClick={handleSave}
+            onClick={() => { void handleSave() }}
             disabled={Boolean(securityError)}
             title={securityError ? '请先重启应用并恢复 Windows 安全存储' : undefined}
             className={`px-5 py-1.5 rounded-lg text-xs font-medium border transition-all ${

@@ -71,9 +71,15 @@ export async function computeEmbeddings(
     // 按 index 排序，确保输出顺序与输入一致
     const sorted = [...response.data].sort((a, b) => a.index - b.index)
     return sorted.map((d) => d.embedding)
-  } catch (err: any) {
-    if (signal?.aborted || err?.name === 'AbortError') throw err
-    const msg = err?.message || String(err)
+  } catch (err: unknown) {
+    if (signal?.aborted) {
+      const reason: unknown = signal.reason
+      throw reason instanceof Error
+        ? reason
+        : new DOMException('cancelled', 'AbortError')
+    }
+    if (err instanceof Error && err.name === 'AbortError') throw err
+    const msg = err instanceof Error ? err.message : String(err)
     // 温和降级：不打断用户，只记日志
     if (msg.includes('401') || msg.includes('403')) {
       console.warn('[Embedding] API Key 无效，嵌入功能已降级')

@@ -51,7 +51,7 @@ function createUnavailableCrypto(): SecretCrypto {
   }
 }
 
-test('SecretStore persists encrypted secrets and resolves them for main-process callers', () => {
+void test('SecretStore persists encrypted secrets and resolves them for main-process callers', () => {
   const directory = createTemporaryDirectory()
   const filePath = join(directory, 'secrets.dat')
   const secrets: StoredSecrets = {
@@ -70,7 +70,7 @@ test('SecretStore persists encrypted secrets and resolves them for main-process 
   assert.equal(persisted.includes(Buffer.from('sk-embedding-secret')), false)
 })
 
-test('SettingsStore migrates legacy plaintext only after encrypting it and exposes a sanitized view', () => {
+void test('SettingsStore migrates legacy plaintext only after encrypting it and exposes a sanitized view', () => {
   const directory = createTemporaryDirectory()
   const settingsPath = join(directory, 'settings.json')
   const secretsPath = join(directory, 'secrets.dat')
@@ -120,7 +120,7 @@ test('SettingsStore migrates legacy plaintext only after encrypting it and expos
   assert.equal('embeddingApiKey' in persistedSettings, false)
 })
 
-test('SettingsStore leaves legacy plaintext untouched when secure storage is unavailable', () => {
+void test('SettingsStore leaves legacy plaintext untouched when secure storage is unavailable', () => {
   const directory = createTemporaryDirectory()
   const settingsPath = join(directory, 'settings.json')
   const legacyDocument = JSON.stringify({
@@ -144,7 +144,7 @@ test('SettingsStore leaves legacy plaintext untouched when secure storage is una
   assert.equal(readFileSync(settingsPath, 'utf8'), legacyDocument)
 })
 
-test('SettingsStore defaults memory off for a new installation and preserves empty secret inputs', () => {
+void test('SettingsStore defaults memory off for a new installation and preserves empty secret inputs', () => {
   const directory = createTemporaryDirectory()
   const settingsPath = join(directory, 'settings.json')
   const secretsPath = join(directory, 'secrets.dat')
@@ -173,7 +173,7 @@ test('SettingsStore defaults memory off for a new installation and preserves emp
   assert.equal(store.loadResolvedSettings().apiKey, '')
 })
 
-test('SettingsStore retains configured-key indicators when encrypted secrets are temporarily unreadable', () => {
+void test('SettingsStore retains configured-key indicators when encrypted secrets are temporarily unreadable', () => {
   const directory = createTemporaryDirectory()
   const settingsPath = join(directory, 'settings.json')
   const secretsPath = join(directory, 'secrets.dat')
@@ -205,7 +205,7 @@ test('SettingsStore retains configured-key indicators when encrypted secrets are
   assert.equal(unavailableStore.loadResolvedSettings().apiKey, '')
 })
 
-test('SettingsStore blocks writes when v2 key indicators exist but secrets.dat is missing', () => {
+void test('SettingsStore blocks writes when v2 key indicators exist but secrets.dat is missing', () => {
   const directory = createTemporaryDirectory()
   const settingsPath = join(directory, 'settings.json')
   const original = JSON.stringify({

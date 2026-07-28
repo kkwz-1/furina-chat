@@ -18,7 +18,7 @@ function fakeWindow(id: number): FakeWindow {
   }
 }
 
-test('window registry always resolves the latest live window and its sender', () => {
+void test('window registry always resolves the latest live window and its sender', () => {
   const registry = createWindowRegistry<FakeWindow>()
   const firstMain = fakeWindow(1)
   const mascot = fakeWindow(2)

@@ -85,9 +85,15 @@ const App: React.FC = () => {
       <div className="flex flex-1 overflow-hidden">
         <Sidebar
           isOpen={sidebarOpen}
-          onSelectSession={handleSelectSession}
-          onNewSession={handleNewSession}
-          onDeleteSession={handleDeleteSession}
+          onSelectSession={(id) => {
+            void handleSelectSession(id)
+          }}
+          onNewSession={() => {
+            void handleNewSession()
+          }}
+          onDeleteSession={(id) => {
+            void handleDeleteSession(id)
+          }}
           activeSessionId={activeSessionId}
           onOpenSettings={handleOpenSettings}
           onOpenMemoryViewer={handleOpenMemoryViewer}
@@ -96,8 +102,12 @@ const App: React.FC = () => {
         <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
           <ChatWindow
             messages={messages}
-            onSend={sendMessage}
-            onCancel={cancelMessage}
+            onSend={(text) => {
+              void sendMessage(text)
+            }}
+            onCancel={() => {
+              void cancelMessage()
+            }}
             isStreaming={isStreaming}
             failure={failure}
           />

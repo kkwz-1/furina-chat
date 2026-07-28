@@ -233,7 +233,7 @@ function startOptionalTts(): void {
 }
 
 if (ownsSingleInstance) {
-  app.whenReady().then(() => {
+  void app.whenReady().then(() => {
     const mascot = createMascotWindow()
     const main = createMainWindow()
     createTray()

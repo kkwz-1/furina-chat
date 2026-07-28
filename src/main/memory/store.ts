@@ -277,15 +277,20 @@ function normalizeFact(value: unknown): MemoryFact | null {
     lastRetrievedAt: nonNegativeNumber(value.lastRetrievedAt),
     retrieveCount: nonNegativeNumber(value.retrieveCount),
     source: typeof value.source === 'string' ? value.source : '',
-    embedding:
-      Array.isArray(value.embedding) &&
-      value.embedding.every(
-        (coordinate) =>
-          typeof coordinate === 'number' && Number.isFinite(coordinate),
-      )
-        ? [...value.embedding]
-        : undefined,
+    embedding: isFiniteNumberArray(value.embedding)
+      ? [...value.embedding]
+      : undefined,
   }
+}
+
+function isFiniteNumberArray(value: unknown): value is number[] {
+  return (
+    Array.isArray(value)
+    && value.every(
+         (coordinate) =>
+           typeof coordinate === 'number' && Number.isFinite(coordinate),
+      )
+  )
 }
 
 function preserveCorruptedFile(filePath: string, timestamp: number): void {

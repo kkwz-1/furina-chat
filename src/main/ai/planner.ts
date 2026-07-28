@@ -96,19 +96,28 @@ ${recentHistory || '(新对话)'}
     )
 
     const text = response.choices[0]?.message?.content?.trim() || '{}'
-    const raw = JSON.parse(cleanJsonResponse(text))
+    const parsed: unknown = JSON.parse(cleanJsonResponse(text))
+    const raw = isRecord(parsed) ? parsed : {}
+    const rawSteps = Array.isArray(raw.steps) ? raw.steps : []
 
     // 验证并规范化
-    const steps: PlanStep[] = (raw.steps || [])
-      .filter((s: any) => s.description && typeof s.description === 'string')
-      .map((s: any, idx: number) => ({
-        id: typeof s.id === 'number' ? s.id : idx + 1,
-        description: s.description.slice(0, 120),
-        tool: ['web_search', 'fetch_webpage', 'open_webpage'].includes(s.tool) ? s.tool : null,
+    const steps: PlanStep[] = rawSteps
+      .filter(isRawPlanStep)
+      .map((step, idx) => ({
+        id: typeof step.id === 'number' ? step.id : idx + 1,
+        description: step.description.slice(0, 120),
+        tool: isPlanTool(step.tool) ? step.tool : null,
         toolQuery:
-          s.tool && typeof s.toolQuery === 'string' ? s.toolQuery.slice(0, 200) : undefined,
+          isPlanTool(step.tool) && typeof step.toolQuery === 'string'
+            ? step.toolQuery.slice(0, 200)
+            : undefined,
         dependsOn:
-          Array.isArray(s.dependsOn) ? s.dependsOn.filter((d: any) => typeof d === 'number') : [],
+          Array.isArray(step.dependsOn)
+            ? step.dependsOn.filter(
+                (dependency): dependency is number =>
+                  typeof dependency === 'number',
+              )
+            : [],
       }))
 
     return {
@@ -119,7 +128,7 @@ ${recentHistory || '(新对话)'}
           ? raw.expectedOutcome
           : '一个完整、优雅的回答',
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (signal.aborted || isConversationCancelled(err)) {
       throw new ConversationCancelledError()
     }
@@ -127,8 +136,33 @@ ${recentHistory || '(新对话)'}
     if (err instanceof SyntaxError) {
       console.warn('[Planner] JSON parse failed, model may have returned non-JSON')
     } else {
-      console.warn('[Planner] Plan generation failed:', err?.message || err)
+      console.warn(
+        '[Planner] Plan generation failed:',
+        err instanceof Error ? err.message : 'unknown error',
+      )
     }
     return null
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isRawPlanStep(
+  value: unknown,
+): value is Record<string, unknown> & { description: string } {
+  return (
+    isRecord(value)
+    && typeof value.description === 'string'
+    && value.description.length > 0
+  )
+}
+
+function isPlanTool(value: unknown): value is NonNullable<PlanStep['tool']> {
+  return (
+    value === 'web_search'
+    || value === 'fetch_webpage'
+    || value === 'open_webpage'
+  )
 }

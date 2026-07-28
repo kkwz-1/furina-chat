@@ -38,7 +38,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   }, [])
 
   useEffect(() => {
-    if (isOpen) loadSessions()
+    if (isOpen) void loadSessions()
   }, [isOpen, loadSessions])
 
   const handleDeleteClick = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
@@ -46,7 +46,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     const id = (e.currentTarget as HTMLElement).dataset['sessionId']
     if (id) {
       onDeleteSession(id)
-      loadSessions()
+      void loadSessions()
     }
   }, [onDeleteSession, loadSessions])
 

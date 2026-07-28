@@ -45,7 +45,7 @@ function snapshot(
   }
 }
 
-test('a rejected stale snapshot cannot reopen webpage authorization', () => {
+void test('a rejected stale snapshot cannot reopen webpage authorization', () => {
   let state = createConversationClientState(snapshot(2, null))
   const staleSnapshot = snapshot(1, 'run_old', 'authorization_old')
   const staleUpdate: ConversationUpdate = {
@@ -74,7 +74,7 @@ test('a rejected stale snapshot cannot reopen webpage authorization', () => {
   )
 })
 
-test('authorization is hidden when its run changes or it expires', () => {
+void test('authorization is hidden when its run changes or it expires', () => {
   const active = snapshot(2, 'run_1', 'authorization_1')
   assert.equal(
     selectActiveWebpageAuthorization(active, 1_000)?.requestId,

@@ -45,7 +45,7 @@ function snapshot(
   }
 }
 
-test('a late invoke response cannot roll renderer state back after done', () => {
+void test('a late invoke response cannot roll renderer state back after done', () => {
   let state = createConversationClientState(snapshot(0, '', null))
   const doneSnapshot = snapshot(3, '完整回复', null)
   const update: ConversationUpdate = {
@@ -69,7 +69,7 @@ test('a late invoke response cannot roll renderer state back after done', () => 
   assert.equal(state.snapshot.run, null)
 })
 
-test('updates from a retired run remain ignored even with a later revision', () => {
+void test('updates from a retired run remain ignored even with a later revision', () => {
   let state = createConversationClientState(snapshot(1, '旧', 'run_old'))
   const completed = snapshot(2, '完成', null)
   state = reduceConversationUpdate(state, {

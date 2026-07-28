@@ -66,7 +66,12 @@ interface Live2DModelInstance {
 
 /** window.PIXI 的全局类型（pixi.min.js + cubism4.js 注入） */
 interface PIXIGlobal {
-  Application: new (options?: Record<string, unknown>) => PIXIApplication
+  Application: {
+    new (options?: Record<string, unknown>): PIXIApplication
+    prototype: {
+      init?: (options: Record<string, unknown>) => Promise<void>
+    }
+  }
   live2d?: {
     Live2DModel: {
       from: (url: string) => Promise<Live2DModelInstance>
@@ -102,7 +107,7 @@ const Live2DAvatar: React.FC<Live2DAvatarProps> = ({ expression, isStreaming, tr
     from: (url: string) => Promise<Live2DModelInstance>
   } | null => {
     // pixi-live2d-display 通过 window.PIXI.live2d.Live2DModel 暴露
-    const PIXI = (window as any).PIXI as PIXIGlobal | undefined
+    const PIXI = (window as Window & { PIXI?: PIXIGlobal }).PIXI
     return PIXI?.live2d?.Live2DModel ?? null
   }, [])
 
@@ -284,11 +289,12 @@ const Live2DAvatar: React.FC<Live2DAvatarProps> = ({ expression, isStreaming, tr
 
   // 初始化 PIXI 并加载模型
   useEffect(() => {
-    const PIXI = (window as any).PIXI
+    const PIXI = (window as Window & { PIXI?: PIXIGlobal }).PIXI
     if (!PIXI) {
       console.error('[Live2D] PIXI is not available — check pixi.min.js script tag')
       return
     }
+    const pixi = PIXI
 
     const container = containerRef.current
     if (!container) return
@@ -311,7 +317,7 @@ const Live2DAvatar: React.FC<Live2DAvatarProps> = ({ expression, isStreaming, tr
       }
 
       const initialSize = getStageSize()
-      const supportsAsyncInit = typeof PIXI.Application?.prototype?.init === 'function'
+      const supportsAsyncInit = typeof pixi.Application.prototype.init === 'function'
 
       const rendererOpts = {
         transparent: true,
@@ -324,8 +330,8 @@ const Live2DAvatar: React.FC<Live2DAvatarProps> = ({ expression, isStreaming, tr
       }
 
       const app = supportsAsyncInit
-        ? new PIXI.Application()
-        : new PIXI.Application(rendererOpts)
+        ? new pixi.Application()
+        : new pixi.Application(rendererOpts)
 
       if (typeof app.init === 'function') {
         await app.init({ ...rendererOpts, backgroundAlpha: 0 })
@@ -457,7 +463,7 @@ const Live2DAvatar: React.FC<Live2DAvatarProps> = ({ expression, isStreaming, tr
       }
     }
 
-    init()
+    void init()
 
     return () => {
       destroyed = true
@@ -474,7 +480,7 @@ const Live2DAvatar: React.FC<Live2DAvatarProps> = ({ expression, isStreaming, tr
       }
       modelRef.current = null
     }
-  }, [])
+  }, [getLive2DModel, stopMouthAnimation])
 
   return (
     <div
