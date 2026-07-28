@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createTokenSink } from '../src/main/ai/token-sink'
 import { stripDSML } from '../src/main/ai/stream'
 
-test('the shared token sink emits complete sentences and flushes the tail', () => {
+void test('the shared token sink emits complete sentences and flushes the tail', () => {
   const tokens: string[] = []
   const sentences: string[] = []
   const sink = createTokenSink({
@@ -19,7 +19,7 @@ test('the shared token sink emits complete sentences and flushes the tail', () =
   assert.deepEqual(sentences, ['第一句。', '第二句还没结束'])
 })
 
-test('DSML parameter bodies never become visible assistant text', () => {
+void test('DSML parameter bodies never become visible assistant text', () => {
   const raw =
     '我来查一下。<|DSML|tool_calls><|DSML|invoke name="web_search">'
     + '<|DSML|parameter name="query">不应泄漏的搜索参数</|DSML|parameter>'

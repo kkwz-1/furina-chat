@@ -27,10 +27,10 @@ const EVALUATION_MAX_TOKENS = 200
 export interface AgentExecutionOptions {
   settings: AppSettings
   signal: AbortSignal
-  onToken(token: string): void
-  onSentence?(sentence: string): void
-  onTool?(update: RuntimeToolUpdate): void
-  authorizeOpenWebpage?(url: string): Promise<void>
+  onToken: (token: string) => void
+  onSentence?: (sentence: string) => void
+  onTool?: (update: RuntimeToolUpdate) => void
+  authorizeOpenWebpage?: (url: string) => Promise<void>
 }
 
 function throwIfCancelled(signal: AbortSignal): void {

@@ -56,8 +56,12 @@ export function startGptSovitsServer(settings: AppSettings): void {
     cwd: workPath, stdio: ['ignore', 'pipe', 'pipe'], detached: false,
   })
 
-  serverProcess.stdout?.on('data', (d) => console.log(`[GPT-SoVITS] ${d.toString().trim()}`))
-  serverProcess.stderr?.on('data', (d) => console.warn(`[GPT-SoVITS] ${d.toString().trim()}`))
+  serverProcess.stdout?.on('data', (data: unknown) => {
+    console.log(`[GPT-SoVITS] ${String(data).trim()}`)
+  })
+  serverProcess.stderr?.on('data', (data: unknown) => {
+    console.warn(`[GPT-SoVITS] ${String(data).trim()}`)
+  })
 
   serverProcess.on('exit', (code) => {
     console.log(`[GPT-SoVITS] Server exited with code ${code}`)

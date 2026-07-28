@@ -15,7 +15,7 @@ import { createMemoryRetriever } from '../src/main/memory/retriever'
 import { createMemoryExtractor } from '../src/main/memory/extractor'
 import type { MemoryFact } from '../src/main/memory/types'
 
-test('memory store migrates v2 data and persists v3 extraction markers', (t) => {
+void test('memory store migrates v2 data and persists v3 extraction markers', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'furina-memory-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const filePath = join(directory, 'memory.json')
@@ -58,7 +58,7 @@ test('memory store migrates v2 data and persists v3 extraction markers', (t) => 
   assert.equal(saved.lastExtractionMessageCount, 5)
 })
 
-test('memory store preserves a timestamped copy of a corrupted document', (t) => {
+void test('memory store preserves a timestamped copy of a corrupted document', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'furina-memory-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const filePath = join(directory, 'memory.json')
@@ -81,7 +81,7 @@ test('memory store preserves a timestamped copy of a corrupted document', (t) =>
   assert.equal(existsSync(filePath), false)
 })
 
-test('memory store preserves a structurally invalid fact document', (t) => {
+void test('memory store preserves a structurally invalid fact document', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'furina-memory-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const filePath = join(directory, 'memory.json')
@@ -106,7 +106,7 @@ test('memory store preserves a structurally invalid fact document', (t) => {
   )
 })
 
-test('memory store clear removes facts and extraction checkpoints', (t) => {
+void test('memory store clear removes facts and extraction checkpoints', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'furina-memory-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const store = createMemoryStore({
@@ -134,7 +134,7 @@ test('memory store clear removes facts and extraction checkpoints', (t) => {
   })
 })
 
-test('memory retrieval excludes an important but semantically unrelated fact', async () => {
+void test('memory retrieval excludes an important but semantically unrelated fact', async () => {
   const retrieved: string[][] = []
   const facts = [
     fact({
@@ -158,7 +158,7 @@ test('memory retrieval excludes an important but semantically unrelated fact', a
       embeddingEnabled: false,
       vectorWeight: 0.7,
     }),
-    embed: async () => [],
+    embed: () => Promise.resolve([]),
     now: () => 1_000,
   })
 
@@ -171,7 +171,7 @@ test('memory retrieval excludes an important but semantically unrelated fact', a
   assert.deepEqual(retrieved, [['coffee']])
 })
 
-test('memory retrieval does no work when long-term memory is disabled', async () => {
+void test('memory retrieval does no work when long-term memory is disabled', async () => {
   let touchedStore = false
   let touchedEmbedding = false
   const retriever = createMemoryRetriever({
@@ -185,9 +185,9 @@ test('memory retrieval does no work when long-term memory is disabled', async ()
       embeddingEnabled: true,
       vectorWeight: 0.7,
     }),
-    embed: async () => {
+    embed: () => {
       touchedEmbedding = true
-      return []
+      return Promise.resolve([])
     },
   })
 
@@ -199,7 +199,7 @@ test('memory retrieval does no work when long-term memory is disabled', async ()
   assert.equal(touchedEmbedding, false)
 })
 
-test('memory retrieval requires cosine similarity of at least 0.35', async () => {
+void test('memory retrieval requires cosine similarity of at least 0.35', async () => {
   const below = 0.34
   const threshold = 0.35
   const retriever = createMemoryRetriever({
@@ -223,7 +223,7 @@ test('memory retrieval requires cosine similarity of at least 0.35', async () =>
       embeddingEnabled: true,
       vectorWeight: 1,
     }),
-    embed: async () => [[1, 0]],
+    embed: () => Promise.resolve([[1, 0]]),
     now: () => 1_000,
   })
 
@@ -234,7 +234,7 @@ test('memory retrieval requires cosine similarity of at least 0.35', async () =>
   )
 })
 
-test('memory retrieval does not treat category hints as keyword evidence', async () => {
+void test('memory retrieval does not treat category hints as keyword evidence', async () => {
   const retriever = createMemoryRetriever({
     getFacts: () => [
       fact({
@@ -250,7 +250,7 @@ test('memory retrieval does not treat category hints as keyword evidence', async
       embeddingEnabled: false,
       vectorWeight: 0.7,
     }),
-    embed: async () => [],
+    embed: () => Promise.resolve([]),
   })
 
   const result = await retriever.retrieveRelevantFacts(
@@ -260,7 +260,7 @@ test('memory retrieval does not treat category hints as keyword evidence', async
   assert.deepEqual(result, [])
 })
 
-test('empty extraction records an attempt and waits for five new user turns plus two minutes', async () => {
+void test('empty extraction records an attempt and waits for five new user turns plus two minutes', async () => {
   let timestamp = 200_000
   let state = { lastAttemptAt: 0, lastMessageCount: 0 }
   let generations = 0
@@ -278,11 +278,11 @@ test('empty extraction records an attempt and waits for five new user turns plus
         lastMessageCount: messageCount,
       }
     },
-    generate: async () => {
+    generate: () => {
       generations++
-      return '[]'
+      return Promise.resolve('[]')
     },
-    embed: async () => [],
+    embed: () => Promise.resolve([]),
     upsertFacts: () => [],
     now: () => timestamp,
   })
@@ -317,7 +317,7 @@ test('empty extraction records an attempt and waits for five new user turns plus
   })
 })
 
-test('memory extraction skips the model when long-term memory is disabled', async () => {
+void test('memory extraction skips the model when long-term memory is disabled', async () => {
   let generated = false
   let touchedCheckpoint = false
   const extractor = createMemoryExtractor({
@@ -334,11 +334,11 @@ test('memory extraction skips the model when long-term memory is disabled', asyn
     recordExtractionAttempt: () => {
       touchedCheckpoint = true
     },
-    generate: async () => {
+    generate: () => {
       generated = true
-      return '[]'
+      return Promise.resolve('[]')
     },
-    embed: async () => [],
+    embed: () => Promise.resolve([]),
     upsertFacts: () => [],
   })
 

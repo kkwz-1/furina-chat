@@ -61,10 +61,7 @@ export function createRunAbortScope(
       }
       let rejectAborted!: () => void
       const aborted = new Promise<never>((_resolve, reject) => {
-        rejectAborted = () => reject(
-          controller.signal.reason
-          ?? new DOMException('cancelled', 'AbortError'),
-        )
+        rejectAborted = () => reject(cancellationReason(controller.signal))
         controller.signal.addEventListener('abort', rejectAborted, {
           once: true,
         })
@@ -88,10 +85,12 @@ export function createRunAbortScope(
   }
 }
 
-function cancellationReason(signal: AbortSignal): unknown {
-  return (
-    signal.reason
-    ?? new DOMException('cancelled', 'AbortError')
+function cancellationReason(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason
+  if (reason instanceof Error) return reason
+  return new DOMException(
+    typeof reason === 'string' ? reason : 'cancelled',
+    'AbortError',
   )
 }
 

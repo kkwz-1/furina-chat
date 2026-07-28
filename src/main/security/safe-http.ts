@@ -55,7 +55,7 @@ export interface SafeHttpTransportResponse {
   status: number
   headers: Readonly<Record<string, string>>
   body: AsyncIterable<Uint8Array>
-  dispose?(): void
+  dispose?: () => void
 }
 
 export type SafeHttpTransport = (
@@ -152,7 +152,7 @@ export async function safeFetchText(
     }
   } catch (error) {
     if (operation.signal.aborted) {
-      const reason = operation.signal.reason
+      const reason: unknown = operation.signal.reason
       if (reason instanceof SafeHttpError) throw reason
       throw new SafeHttpError('ABORTED', 'The request was cancelled', {
         cause: error,
@@ -406,13 +406,13 @@ function awaitWithSignal<T>(
   promise: Promise<T>,
   signal: AbortSignal,
 ): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason)
+  if (signal.aborted) return Promise.reject(abortReason(signal))
   return new Promise<T>((resolve, reject) => {
     let settled = false
     const onAbort = () => {
       if (settled) return
       settled = true
-      reject(signal.reason)
+      reject(abortReason(signal))
     }
     signal.addEventListener('abort', onAbort, { once: true })
     promise.then(
@@ -426,10 +426,18 @@ function awaitWithSignal<T>(
         if (settled) return
         settled = true
         signal.removeEventListener('abort', onAbort)
-        reject(error)
+        reject(toError(error, 'The operation failed'))
       },
     )
   })
+}
+
+function abortReason(signal: AbortSignal): Error {
+  return toError(signal.reason, 'The operation was cancelled')
+}
+
+function toError(reason: unknown, fallbackMessage: string): Error {
+  return reason instanceof Error ? reason : new Error(fallbackMessage)
 }
 
 function normalizeHostname(hostname: string): string {

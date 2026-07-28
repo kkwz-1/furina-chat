@@ -41,7 +41,7 @@ function terminalUpdate(
   }
 }
 
-test('a cancelled conversation tells the mascot to return to idle', () => {
+void test('a cancelled conversation tells the mascot to return to idle', () => {
   assert.equal(
     getMascotTerminalOutcome(
       terminalUpdate('cancelled'),
@@ -51,7 +51,7 @@ test('a cancelled conversation tells the mascot to return to idle', () => {
   )
 })
 
-test('completed and failed terminal updates preserve their expressions', () => {
+void test('completed and failed terminal updates preserve their expressions', () => {
   assert.equal(
     getMascotTerminalOutcome(
       terminalUpdate('completed'),

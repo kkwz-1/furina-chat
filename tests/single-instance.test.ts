@@ -23,7 +23,7 @@ class FakeApp {
   }
 }
 
-test('a secondary tray process exits without registering activation work', () => {
+void test('a secondary tray process exits without registering activation work', () => {
   const app = new FakeApp(false)
   let activationCount = 0
 
@@ -40,7 +40,7 @@ test('a secondary tray process exits without registering activation work', () =>
   assert.equal(activationCount, 0)
 })
 
-test('the primary process restores its chat window on a second launch', () => {
+void test('the primary process restores its chat window on a second launch', () => {
   const app = new FakeApp(true)
   let activationCount = 0
 

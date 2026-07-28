@@ -76,8 +76,8 @@ const stages: CancellationStage[] = [
 ]
 
 for (const stage of stages) {
-  test(
-    `cancelling during ${stage.label} tombstones all late adapter output`,
+  void test(
+    `cancelling during ${stage.label} drops all late adapter output`,
     async () => {
       const stageEntered = deferred<void>()
       const releaseStage = deferred<void>()

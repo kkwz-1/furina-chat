@@ -33,7 +33,7 @@ const MemoryViewerDialog: React.FC<Props> = ({ isOpen, onClose }) => {
 
   useEffect(() => {
     if (isOpen) {
-      window.api.getAllFacts().then((list) => {
+      void window.api.getAllFacts().then((list) => {
         setFacts(list.sort((a, b) => b.createdAt - a.createdAt))
       })
     }
@@ -140,7 +140,7 @@ const MemoryViewerDialog: React.FC<Props> = ({ isOpen, onClose }) => {
                   className="px-4 py-1.5 rounded-lg text-xs bg-surface-100 dark:bg-surface-700/50 border border-surface-200 dark:border-surface-600/30 text-surface-700 dark:text-surface-300 hover:bg-surface-200 dark:hover:bg-surface-600/50 transition-colors">
                   取消
                 </button>
-                <button onClick={() => { const id = confirming; setConfirming(null); handleDelete(id) }}
+                <button onClick={() => { const id = confirming; setConfirming(null); void handleDelete(id) }}
                   className="px-4 py-1.5 rounded-lg text-xs font-medium bg-red-500/10 dark:bg-red-500/15 border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/20 dark:hover:bg-red-500/25 active:scale-95 transition-all">
                   确定删除
                 </button>

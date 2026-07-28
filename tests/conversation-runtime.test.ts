@@ -16,7 +16,7 @@ function deferred<T = void>() {
   return { promise, resolve, reject }
 }
 
-test('accepted reply is owned by the main process and committed before completion', async () => {
+void test('accepted reply is owned by the main process and committed before completion', async () => {
   const sessions = new Map<string, SessionDocument>()
   const releaseGeneration = deferred()
   const terminalUpdate = deferred()
@@ -31,9 +31,9 @@ test('accepted reply is owned by the main process and committed before completio
       },
       delete: (sessionId) => sessions.delete(sessionId),
     },
-    generate: async ({ emitToken }) => {
+    generate: async (context) => {
       await releaseGeneration.promise
-      emitToken('你好，旅行者。')
+      context.emitToken('你好，旅行者。')
       return '你好，旅行者。'
     },
     speak: async () => {},
@@ -74,7 +74,7 @@ test('accepted reply is owned by the main process and committed before completio
   assert.equal(saved.messages[1].finishReason, 'completed')
 })
 
-test('switching sessions cancels the origin run and ignores late adapter callbacks', async () => {
+void test('switching sessions cancels the origin run and ignores late adapter callbacks', async () => {
   const sessions = new Map<string, SessionDocument>([
     [
       'target',
@@ -144,7 +144,7 @@ test('switching sessions cancels the origin run and ignores late adapter callbac
   assert.equal(sessions.get(originSessionId)?.messages[1].content, '部分回复')
 })
 
-test('the current user message is represented exactly once at the generation seam', async () => {
+void test('the current user message is represented exactly once at the generation seam', async () => {
   const releaseGeneration = deferred<string>()
   let capturedContext:
     | Parameters<ConversationRuntimeDependencies['generate']>[0]
@@ -183,7 +183,7 @@ test('the current user message is represented exactly once at the generation sea
   releaseGeneration.resolve('完成')
 })
 
-test('TTS uses the same serial sentence seam and is aborted with the run', async () => {
+void test('TTS uses the same serial sentence seam and is aborted with the run', async () => {
   const speechStarted = deferred()
   const audioResets: string[] = []
   let sequence = 0
@@ -234,7 +234,7 @@ test('TTS uses the same serial sentence seam and is aborted with the run', async
   assert.equal(runtime.snapshot().messages[1].finishReason, 'cancelled')
 })
 
-test('deleting an older message during generation cannot resurrect it in saved history', async () => {
+void test('deleting an older message during generation cannot resurrect it in saved history', async () => {
   const releaseGeneration = deferred<string>()
   const sessions = new Map<string, SessionDocument>()
   let sequence = 0
@@ -299,7 +299,7 @@ test('deleting an older message during generation cannot resurrect it in saved h
   )
 })
 
-test('a failed cancellation save blocks session switching and keeps the storage failure visible', async () => {
+void test('a failed cancellation save blocks session switching and keeps the storage failure visible', async () => {
   const generation = deferred<string>()
   const target: SessionDocument = {
     title: '目标会话',
@@ -319,8 +319,8 @@ test('a failed cancellation save blocks session switching and keeps the storage 
       },
       delete: () => true,
     },
-    generate: async ({ emitToken }) => {
-      emitToken('尚未保存的部分')
+    generate: async (context) => {
+      context.emitToken('尚未保存的部分')
       return generation.promise
     },
     speak: async () => {},
@@ -356,7 +356,7 @@ test('a failed cancellation save blocks session switching and keeps the storage 
   assert.equal(retried.snapshot.failure?.code, 'STORAGE_FAILED')
 })
 
-test('late TTS completion after cancellation cannot produce audio completion side effects', async () => {
+void test('late TTS completion after cancellation cannot produce audio completion side effects', async () => {
   const speechStarted = deferred()
   const speechFinished = deferred()
   let audioDoneCount = 0
@@ -397,7 +397,7 @@ test('late TTS completion after cancellation cannot produce audio completion sid
   assert.equal(audioDoneCount, 0)
 })
 
-test('session storage exceptions are returned as a fixed public failure', async () => {
+void test('session storage exceptions are returned as a fixed public failure', async () => {
   let sequence = 0
   const runtime = createConversationRuntime({
     sessions: {
@@ -408,7 +408,7 @@ test('session storage exceptions are returned as a fixed public failure', async 
       save: () => {},
       delete: () => true,
     },
-    generate: async () => '',
+    generate: () => Promise.resolve(''),
     speak: async () => {},
     createId: (prefix) => `${prefix}_${++sequence}`,
     now: () => sequence,

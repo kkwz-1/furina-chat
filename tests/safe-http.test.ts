@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
 import { gzipSync } from 'node:zlib'
 import {
   SafeHttpError,
@@ -7,11 +8,11 @@ import {
   type SafeHttpTransport,
 } from '../src/main/security/safe-http'
 
-test('safeFetchText rejects a private literal address before transport', async () => {
+void test('safeFetchText rejects a private literal address before transport', async () => {
   let transportCalled = false
-  const transport: SafeHttpTransport = async () => {
+  const transport: SafeHttpTransport = () => {
     transportCalled = true
-    throw new Error('transport must not be called')
+    return Promise.reject(new Error('transport must not be called'))
   }
 
   await assert.rejects(
@@ -22,19 +23,19 @@ test('safeFetchText rejects a private literal address before transport', async (
   assert.equal(transportCalled, false)
 })
 
-test('safeFetchText rejects a hostname when any DNS answer is non-public', async () => {
+void test('safeFetchText rejects a hostname when any DNS answer is non-public', async () => {
   let transportCalled = false
-  const transport: SafeHttpTransport = async () => {
+  const transport: SafeHttpTransport = () => {
     transportCalled = true
-    throw new Error('transport must not be called')
+    return Promise.reject(new Error('transport must not be called'))
   }
 
   await assert.rejects(
     safeFetchText('https://example.test/page', {
-      resolver: async () => [
+      resolver: () => Promise.resolve([
         { address: '93.184.216.34', family: 4 },
         { address: '169.254.169.254', family: 4 },
-      ],
+      ]),
       transport,
     }),
     (error: unknown) =>
@@ -43,25 +44,26 @@ test('safeFetchText rejects a hostname when any DNS answer is non-public', async
   assert.equal(transportCalled, false)
 })
 
-test('safeFetchText resolves and validates every redirect target', async () => {
+void test('safeFetchText resolves and validates every redirect target', async () => {
   const resolved: string[] = []
   let transportCalls = 0
 
   await assert.rejects(
     safeFetchText('https://public.test/start', {
-      resolver: async (hostname) => {
+      resolver: (hostname) => {
         resolved.push(hostname)
-        return hostname === 'public.test'
+        return Promise.resolve(hostname === 'public.test'
           ? [{ address: '93.184.216.34', family: 4 }]
-          : [{ address: '127.0.0.1', family: 4 }]
+          : [{ address: '127.0.0.1', family: 4 }],
+        )
       },
-      transport: async () => {
+      transport: () => {
         transportCalls++
-        return {
+        return Promise.resolve({
           status: 302,
           headers: { location: 'http://internal.test/secret' },
           body: emptyBody(),
-        }
+        })
       },
     }),
     (error: unknown) =>
@@ -72,17 +74,19 @@ test('safeFetchText resolves and validates every redirect target', async () => {
   assert.equal(transportCalls, 1)
 })
 
-test('safeFetchText returns HTML from the validated pinned address', async () => {
+void test('safeFetchText returns HTML from the validated pinned address', async () => {
   let pinnedAddress = ''
   const result = await safeFetchText('https://page.test/article', {
-    resolver: async () => [{ address: '93.184.216.34', family: 4 }],
-    transport: async ({ address }) => {
+    resolver: () => Promise.resolve([
+      { address: '93.184.216.34', family: 4 },
+    ]),
+    transport: ({ address }) => {
       pinnedAddress = address.address
-      return {
+      return Promise.resolve({
         status: 200,
         headers: { 'content-type': 'text/html; charset=utf-8' },
         body: bodyOf('<html><body>hello</body></html>'),
-      }
+      })
     },
   })
 
@@ -90,14 +94,16 @@ test('safeFetchText returns HTML from the validated pinned address', async () =>
   assert.equal(result.text, '<html><body>hello</body></html>')
 })
 
-test('safeFetchText applies the byte limit after decompression', async () => {
+void test('safeFetchText applies the byte limit after decompression', async () => {
   const compressed = gzipSync(Buffer.from('x'.repeat(128)))
 
   await assert.rejects(
     safeFetchText('https://page.test/large', {
       maxBytes: 64,
-      resolver: async () => [{ address: '93.184.216.34', family: 4 }],
-      transport: async () => ({
+      resolver: () => Promise.resolve([
+        { address: '93.184.216.34', family: 4 },
+      ]),
+      transport: () => Promise.resolve({
         status: 200,
         headers: {
           'content-type': 'text/html',
@@ -112,7 +118,7 @@ test('safeFetchText applies the byte limit after decompression', async () => {
   )
 })
 
-test('safeFetchText propagates the root abort signal to in-flight work', async () => {
+void test('safeFetchText propagates the root abort signal to in-flight work', async () => {
   const root = new AbortController()
   let transportStarted!: () => void
   const started = new Promise<void>((resolve) => {
@@ -121,13 +127,21 @@ test('safeFetchText propagates the root abort signal to in-flight work', async (
 
   const request = safeFetchText('https://page.test/slow', {
     signal: root.signal,
-    resolver: async () => [{ address: '93.184.216.34', family: 4 }],
+    resolver: () => Promise.resolve([
+      { address: '93.184.216.34', family: 4 },
+    ]),
     transport: async ({ signal }) => {
       transportStarted()
       await new Promise<void>((_resolve, reject) => {
-        signal.addEventListener('abort', () => reject(signal.reason), {
-          once: true,
-        })
+        signal.addEventListener(
+          'abort',
+          () => reject(
+            signal.reason instanceof Error
+              ? signal.reason
+              : new Error('transport aborted'),
+          ),
+          { once: true },
+        )
         setTimeout(() => reject(new Error('transport was not aborted')), 50)
       })
       throw new Error('unreachable')
@@ -144,7 +158,7 @@ test('safeFetchText propagates the root abort signal to in-flight work', async (
   )
 })
 
-test('safeFetchText rejects reserved IPv4 and IPv6 network ranges', async () => {
+void test('safeFetchText rejects reserved IPv4 and IPv6 network ranges', async () => {
   const blocked = [
     '0.0.0.1',
     '100.64.0.1',
@@ -165,9 +179,8 @@ test('safeFetchText rejects reserved IPv4 and IPv6 network ranges', async () => 
   for (const host of blocked) {
     await assert.rejects(
       safeFetchText(`http://${host}/`, {
-        transport: async () => {
-          throw new Error('transport must not be called')
-        },
+        transport: () =>
+          Promise.reject(new Error('transport must not be called')),
       }),
       (error: unknown) =>
         error instanceof SafeHttpError && error.code === 'BLOCKED_ADDRESS',
@@ -176,7 +189,7 @@ test('safeFetchText rejects reserved IPv4 and IPv6 network ranges', async () => 
   }
 })
 
-test('safeFetchText aborts promptly even when the resolver returns late', async () => {
+void test('safeFetchText aborts promptly even when the resolver returns late', async () => {
   const root = new AbortController()
   const request = safeFetchText('https://late-dns.test/', {
     signal: root.signal,
@@ -184,9 +197,8 @@ test('safeFetchText aborts promptly even when the resolver returns late', async 
       await new Promise((resolve) => setTimeout(resolve, 100))
       return [{ address: '93.184.216.34', family: 4 }]
     },
-    transport: async () => {
-      throw new Error('transport must not be called')
-    },
+    transport: () =>
+      Promise.reject(new Error('transport must not be called')),
   })
 
   root.abort()
@@ -204,16 +216,17 @@ test('safeFetchText aborts promptly even when the resolver returns late', async 
   assert.equal(outcome, 'ABORTED')
 })
 
-test('safeFetchText reports DNS failures without attempting transport', async () => {
+void test('safeFetchText reports DNS failures without attempting transport', async () => {
   let transportCalled = false
   await assert.rejects(
     safeFetchText('https://missing.test/', {
-      resolver: async () => {
-        throw new Error('getaddrinfo ENOTFOUND secret-hostname')
-      },
-      transport: async () => {
+      resolver: () =>
+        Promise.reject(
+          new Error('getaddrinfo ENOTFOUND secret-hostname'),
+        ),
+      transport: () => {
         transportCalled = true
-        throw new Error('transport must not be called')
+        return Promise.reject(new Error('transport must not be called'))
       },
     }),
     (error: unknown) =>
@@ -222,16 +235,15 @@ test('safeFetchText reports DNS failures without attempting transport', async ()
   assert.equal(transportCalled, false)
 })
 
-test('safeFetchText rejects credentials and non-HTTP protocols', async () => {
+void test('safeFetchText rejects credentials and non-HTTP protocols', async () => {
   for (const [url, code] of [
     ['https://user:password@example.test/', 'CREDENTIALS_FORBIDDEN'],
     ['file:///etc/passwd', 'UNSUPPORTED_PROTOCOL'],
   ] as const) {
     await assert.rejects(
       safeFetchText(url, {
-        transport: async () => {
-          throw new Error('transport must not be called')
-        },
+        transport: () =>
+          Promise.reject(new Error('transport must not be called')),
       }),
       (error: unknown) =>
         error instanceof SafeHttpError && error.code === code,
@@ -239,19 +251,21 @@ test('safeFetchText rejects credentials and non-HTTP protocols', async () => {
   }
 })
 
-test('safeFetchText follows at most three redirects', async () => {
+void test('safeFetchText follows at most three redirects', async () => {
   let calls = 0
   await assert.rejects(
     safeFetchText('https://redirect.test/0', {
-      resolver: async () => [{ address: '93.184.216.34', family: 4 }],
-      transport: async ({ url }) => {
+      resolver: () => Promise.resolve([
+        { address: '93.184.216.34', family: 4 },
+      ]),
+      transport: ({ url }) => {
         calls++
         const step = Number(url.pathname.slice(1))
-        return {
+        return Promise.resolve({
           status: 302,
           headers: { location: `/${step + 1}` },
           body: emptyBody(),
-        }
+        })
       },
     }),
     (error: unknown) =>
@@ -260,11 +274,13 @@ test('safeFetchText follows at most three redirects', async () => {
   assert.equal(calls, 4)
 })
 
-test('safeFetchText rejects a successful non-HTML response', async () => {
+void test('safeFetchText rejects a successful non-HTML response', async () => {
   await assert.rejects(
     safeFetchText('https://page.test/data.json', {
-      resolver: async () => [{ address: '93.184.216.34', family: 4 }],
-      transport: async () => ({
+      resolver: () => Promise.resolve([
+        { address: '93.184.216.34', family: 4 },
+      ]),
+      transport: () => Promise.resolve({
         status: 200,
         headers: { 'content-type': 'application/json' },
         body: bodyOf('{}'),
@@ -276,11 +292,31 @@ test('safeFetchText rejects a successful non-HTML response', async () => {
   )
 })
 
-test('safeFetchText rejects non-HTML bodies for non-success responses too', async () => {
+void test('safeFetchText explicitly rejects application/xhtml+xml', async () => {
+  await assert.rejects(
+    safeFetchText('https://page.test/document.xhtml', {
+      resolver: () => Promise.resolve([
+        { address: '93.184.216.34', family: 4 },
+      ]),
+      transport: () => Promise.resolve({
+        status: 200,
+        headers: { 'content-type': 'application/xhtml+xml; charset=utf-8' },
+        body: bodyOf('<html xmlns="http://www.w3.org/1999/xhtml"/>'),
+      }),
+    }),
+    (error: unknown) =>
+      error instanceof SafeHttpError
+      && error.code === 'UNSUPPORTED_CONTENT_TYPE',
+  )
+})
+
+void test('safeFetchText rejects non-HTML bodies for non-success responses too', async () => {
   await assert.rejects(
     safeFetchText('https://page.test/not-found', {
-      resolver: async () => [{ address: '93.184.216.34', family: 4 }],
-      transport: async () => ({
+      resolver: () => Promise.resolve([
+        { address: '93.184.216.34', family: 4 },
+      ]),
+      transport: () => Promise.resolve({
         status: 404,
         headers: { 'content-type': 'application/octet-stream' },
         body: bodyOf('binary error payload'),
@@ -296,10 +332,10 @@ function emptyBody(): AsyncIterable<Uint8Array> {
   return bytesBody(new Uint8Array())
 }
 
-async function* bodyOf(text: string): AsyncIterable<Uint8Array> {
-  yield Buffer.from(text)
+function bodyOf(text: string): AsyncIterable<Uint8Array> {
+  return bytesBody(Buffer.from(text))
 }
 
-async function* bytesBody(bytes: Uint8Array): AsyncIterable<Uint8Array> {
-  yield bytes
+function bytesBody(bytes: Uint8Array): AsyncIterable<Uint8Array> {
+  return Readable.from([bytes])
 }

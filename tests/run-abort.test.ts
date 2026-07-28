@@ -15,7 +15,7 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-test('run abort rejects promptly even when a TTS transport returns late', async () => {
+void test('run abort rejects promptly even when a TTS transport returns late', async () => {
   const root = new AbortController()
   const transport = deferred<string>()
   const scope = createRunAbortScope(root.signal, 60_000)
@@ -30,7 +30,7 @@ test('run abort rejects promptly even when a TTS transport returns late', async 
   scope.dispose()
 })
 
-test('completed work is returned while the run remains live', async () => {
+void test('completed work is returned while the run remains live', async () => {
   const root = new AbortController()
   const scope = createRunAbortScope(root.signal, 60_000)
 
@@ -40,7 +40,7 @@ test('completed work is returned while the run remains live', async () => {
   assert.equal(root.signal.aborted, false)
 })
 
-test('a new run waits for old configuration settlement and owns the cache epoch', async () => {
+void test('a new run waits for old configuration settlement and owns the cache epoch', async () => {
   const queue = createRunSerialQueue()
   const oldStarted = deferred<void>()
   const oldTransport = deferred<void>()
@@ -58,9 +58,10 @@ test('a new run waits for old configuration settlement and owns the cache epoch'
   await oldStarted.promise
   oldRun.abort(new DOMException('cancelled', 'AbortError'))
 
-  const newResult = queue.run(newRun.signal, async (lease) => {
+  const newResult = queue.run(newRun.signal, (lease) => {
     starts.push('new')
     if (lease.isCurrent()) cacheWrites.push('new')
+    return Promise.resolve()
   })
 
   await assert.rejects(oldResult, { name: 'AbortError' })
@@ -74,7 +75,7 @@ test('a new run waits for old configuration settlement and owns the cache epoch'
   assert.deepEqual(cacheWrites, ['new'])
 })
 
-test('configuration transport has a timeout independent from the run signal', async () => {
+void test('configuration transport has a timeout independent from the run signal', async () => {
   let transportSignal: AbortSignal | null = null
   const transport = (
     _input: string | URL | Request,
@@ -84,7 +85,14 @@ test('configuration transport has a timeout independent from the run signal', as
     return new Promise((_resolve, reject) => {
       transportSignal?.addEventListener(
         'abort',
-        () => reject(transportSignal?.reason),
+        () => {
+          const reason: unknown = transportSignal?.reason
+          reject(
+            reason instanceof Error
+              ? reason
+              : new DOMException('cancelled', 'AbortError'),
+          )
+        },
         { once: true },
       )
     })
@@ -110,7 +118,7 @@ test('configuration transport has a timeout independent from the run signal', as
   )
 })
 
-test('root cancellation invalidates configuration cache immediately', () => {
+void test('root cancellation invalidates configuration cache immediately', () => {
   const root = new AbortController()
   let cachedModel: string | null = 'model-a'
   const dispose = invalidateCacheOnRunAbort(
