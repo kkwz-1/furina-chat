@@ -31,12 +31,13 @@ export interface SessionStore {
 export interface RunContext {
   readonly runId: string
   readonly sessionId: string
-  readonly userMessageId: string
+  readonly userMessageId?: string
   readonly assistantMessageId: string
+  readonly origin: ConversationTurnOrigin
   readonly text: string
   readonly history: ReadonlyArray<Readonly<Message>>
   readonly messageIds: Readonly<{
-    user: string
+    user?: string
     assistant: string
   }>
   readonly settingsSnapshot: Readonly<Record<string, unknown>>
@@ -73,9 +74,22 @@ export interface ConversationRuntimeDependencies {
 
 export interface ConversationRuntime {
   execute(command: ConversationCommand): Promise<ConversationCommandResult>
+  startTurn(
+    request: ConversationTurnRequest,
+  ): Promise<ConversationCommandResult>
   snapshot(): ConversationSnapshot
   subscribe(listener: (update: ConversationUpdate) => void): () => void
   shutdown(): Promise<void>
+}
+
+export type ConversationTurnOrigin = 'text' | 'voice' | 'proactive'
+
+export interface ConversationTurnRequest {
+  origin: ConversationTurnOrigin
+  /** Model-visible input for this turn. */
+  prompt: string
+  /** User-visible text. Omit only for proactive turns. */
+  visibleUserText?: string
 }
 
 interface PendingAuthorization {
@@ -217,6 +231,15 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     return this.enqueue(async () => this.handleCommand(command))
   }
 
+  startTurn(
+    request: ConversationTurnRequest,
+  ): Promise<ConversationCommandResult> {
+    if (this.shuttingDown) {
+      return Promise.resolve(this.failedResult(PUBLIC_FAILURES.INVALID_COMMAND))
+    }
+    return this.enqueue(async () => this.handleStartTurn(request))
+  }
+
   snapshot(): ConversationSnapshot {
     return {
       revision: this.revision,
@@ -295,6 +318,37 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       return this.failedResult(PUBLIC_FAILURES.INVALID_COMMAND)
     }
 
+    return this.handleStartTurn({
+      origin: 'text',
+      prompt: text,
+      visibleUserText: text,
+    })
+  }
+
+  private async handleStartTurn(
+    request: ConversationTurnRequest,
+  ): Promise<ConversationCommandResult> {
+    if (
+      !request
+      || !['text', 'voice', 'proactive'].includes(request.origin)
+      || typeof request.prompt !== 'string'
+      || !request.prompt.trim()
+      || request.prompt.length > MAX_MESSAGE_LENGTH
+    ) {
+      return this.failedResult(PUBLIC_FAILURES.INVALID_COMMAND)
+    }
+    const visibleUserText = request.visibleUserText?.trim()
+    if (
+      request.origin === 'proactive'
+        ? visibleUserText !== undefined
+        : !visibleUserText
+    ) {
+      return this.failedResult(PUBLIC_FAILURES.INVALID_COMMAND)
+    }
+    if (visibleUserText && visibleUserText.length > MAX_MESSAGE_LENGTH) {
+      return this.failedResult(PUBLIC_FAILURES.MESSAGE_TOO_LONG)
+    }
+
     if (this.activeRun) {
       const cancellationFailure = await this.cancelActiveRun()
       if (cancellationFailure) {
@@ -305,25 +359,32 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     this.failure = null
     const previousMessages = cloneMessages(this.currentMessages)
     const runId = this.dependencies.createId('run')
-    const userMessageId = this.dependencies.createId('message')
+    const userMessageId = visibleUserText
+      ? this.dependencies.createId('message')
+      : undefined
     const assistantMessageId = this.dependencies.createId('message')
     const startedAt = this.dependencies.now()
-    const userMessage: Message = {
-      id: userMessageId,
-      role: 'user',
-      content: text,
-      timestamp: startedAt,
-      isStreaming: false,
-      finishReason: 'completed',
-    }
+    const userMessage: Message | null = userMessageId && visibleUserText
+      ? {
+          id: userMessageId,
+          role: 'user',
+          origin: request.origin,
+          content: visibleUserText,
+          timestamp: startedAt,
+          isStreaming: false,
+          finishReason: 'completed',
+        }
+      : null
     const assistantMessage: Message = {
       id: assistantMessageId,
       role: 'assistant',
+      origin: request.origin,
       content: '',
       timestamp: this.dependencies.now(),
       isStreaming: true,
     }
-    this.currentMessages.push(userMessage, assistantMessage)
+    if (userMessage) this.currentMessages.push(userMessage)
+    this.currentMessages.push(assistantMessage)
     this.currentTitle = defaultTitle(this.currentMessages)
 
     const controller = new AbortController()
@@ -332,6 +393,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       sessionId: this.currentSessionId,
       userMessageId,
       assistantMessageId,
+      origin: request.origin,
       phase: 'generating',
       startedAt,
     }
@@ -351,7 +413,11 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       finalized: false,
     }
     this.activeRun = internalRun
-    this.markMessagesDirty(userMessageId, assistantMessageId)
+    this.markMessagesDirty(
+      ...(userMessageId
+        ? [userMessageId, assistantMessageId]
+        : [assistantMessageId]),
+    )
 
     try {
       await this.saveRunDocument(internalRun)
@@ -361,7 +427,11 @@ class ConversationRuntimeImpl implements ConversationRuntime {
     }
 
     this.publish(true)
-    this.startGeneration(internalRun, text, previousMessages)
+    this.startGeneration(
+      internalRun,
+      request.prompt.trim(),
+      previousMessages,
+    )
     return this.okResult()
   }
 
@@ -375,6 +445,7 @@ class ConversationRuntimeImpl implements ConversationRuntime {
       sessionId: run.publicRun.sessionId,
       userMessageId: run.publicRun.userMessageId,
       assistantMessageId: run.publicRun.assistantMessageId,
+      origin: run.publicRun.origin ?? 'text',
       text,
       history: Object.freeze(
         history.map((message) => Object.freeze(cloneMessage(message))),

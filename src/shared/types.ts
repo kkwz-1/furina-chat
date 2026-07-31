@@ -2,6 +2,8 @@
 export interface Message {
   id: string
   role: 'user' | 'assistant' | 'system' | 'tool'
+  /** How this character turn entered the companion. Missing means legacy text. */
+  origin?: 'text' | 'voice' | 'proactive'
   content: string
   timestamp: number
   toolCalls?: ToolCall[]
@@ -61,6 +63,17 @@ export interface AppSettings {
   promptText: string
   promptLang: string
   speedFactor: number
+  // Realtime local voice pipeline
+  voicePythonPath: string
+  voiceModelPath: string
+  voiceDevice: 'auto' | 'cpu' | 'cuda'
+  voiceComputeType: 'auto' | 'int8' | 'int8_float16' | 'float16'
+  voiceLanguage: string
+  voiceProactivityEnabled: boolean
+  voiceDoNotDisturb: boolean
+  voiceQuietHoursStart: number
+  voiceQuietHoursEnd: number
+  voiceSilenceMinutes: number
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -87,6 +100,16 @@ export const DEFAULT_SETTINGS: AppSettings = {
   promptText: '',               // 由用户自行填写
   promptLang: 'zh',
   speedFactor: 1.0,
+  voicePythonPath: '',
+  voiceModelPath: '',
+  voiceDevice: 'auto',
+  voiceComputeType: 'auto',
+  voiceLanguage: 'zh',
+  voiceProactivityEnabled: false,
+  voiceDoNotDisturb: false,
+  voiceQuietHoursStart: 23,
+  voiceQuietHoursEnd: 8,
+  voiceSilenceMinutes: 10,
 }
 
 // ===== Agent 规划 =====
@@ -118,6 +141,10 @@ export const IPC_CHANNELS = {
   CONVERSATION_EXECUTE: 'conversation:execute',
   CONVERSATION_SNAPSHOT: 'conversation:snapshot',
   CONVERSATION_UPDATE: 'conversation:update',
+  COMPANION_EXECUTE: 'companion:execute',
+  COMPANION_SNAPSHOT: 'companion:snapshot',
+  COMPANION_UPDATE: 'companion:update',
+  VOICE_AUDIO_PORT: 'voice:audio-port',
 
   // Renderer -> Main (invoke)
   CHAT_SEND: 'chat:send',

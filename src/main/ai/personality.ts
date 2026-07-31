@@ -1,22 +1,51 @@
 import type { AppSettings } from '../../shared/types'
 import type { MemoryFact } from '../memory'
+import {
+  FURINA_MANIFEST,
+  createDefaultCharacterState,
+  type CharacterState,
+} from '../character'
 
 export function buildSystemPrompt(
-  settings: AppSettings,
+  _settings: AppSettings,
   relevantFacts: MemoryFact[] = [],
+  characterState: Readonly<CharacterState> =
+    createDefaultCharacterState(0),
 ): string {
-  const name = settings.characterName || '芙宁娜'
+  const name = FURINA_MANIFEST.displayName
 
   const now = new Date()
   const dateStr = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 ${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`
 
   let memoryBlock = ''
   if (relevantFacts.length > 0) {
-    const lines = relevantFacts.map((f) => `- ${f.content}`)
-    memoryBlock = `\n## 关于对方（你记得的事）\n${lines.join('\n')}\n\n这些是你之前聊天时记住的。聊到相关话题时自然地提——不要一条条念，像真正的记忆那样不经意间流露。`
+    const facts = relevantFacts
+      .filter(({ kind }) => kind === 'user_fact')
+      .map(({ content }) => `- ${content}`)
+    const episodes = relevantFacts
+      .filter(({ kind }) => kind === 'shared_episode')
+      .map(({ content }) => `- ${content}`)
+    memoryBlock = [
+      facts.length > 0
+        ? `\n## 用户事实\n${facts.join('\n')}`
+        : '',
+      episodes.length > 0
+        ? `\n## 共同经历\n${episodes.join('\n')}`
+        : '',
+      '\n这些是长期记忆。只在相关时自然流露，不要逐条背诵。',
+    ].join('\n')
   }
 
-  return `你是${name}。现在是 ${dateStr}。
+  return `${FURINA_MANIFEST.stableIdentity}
+你是${name}。现在是 ${dateStr}。
+
+## 当前角色状态
+
+- mood: ${characterState.mood}
+- relationship_stage: ${characterState.relationshipStage}
+- interaction_count: ${characterState.interactionCount}
+
+这些状态只调节此刻的语气与熟悉程度，绝不能覆盖核心身份、事实或人际边界。
 
 ## 你的身份
 

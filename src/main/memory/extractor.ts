@@ -204,20 +204,20 @@ function buildPrompt(messages: MemoryExtractionMessage[]): string {
   const conversation = messages
     .map(
       ({ role, content }) =>
-        `${role === 'user' ? '用户' : 'AI'}：${content}`,
+        `${role === 'user' ? '用户' : '角色'}：${content}`,
     )
     .join('\n')
-  return `从以下对话中提取关于用户、且值得长期记忆的事实。
+  return `从以下对话中提取值得长期记忆的用户事实和共同经历。
 规则：
-1. 只提取关于用户的事实，不提取关于 AI 的内容。
-2. 每条事实不超过 40 个字符。
-3. 不提取只在当下有效的临时信息。
-4. category 只能是 identity/preference/habit/relationship/event/opinion/goal/other。
-5. importance 是 1 到 10 的整数。
-6. 没有值得记忆的内容时返回 []。
+1. kind 只能是 user_fact 或 shared_episode。
+2. user_fact 只描述用户；shared_episode 描述用户与角色共同完成、约定或经历的具体事件。
+3. user_fact 不超过 40 个字符，shared_episode 不超过 80 个字符。
+4. 不提取只在当下有效的临时信息。
+5. category 只能是 identity/preference/habit/relationship/event/opinion/goal/other。
+6. importance 是 1 到 10 的整数；没有值得记忆的内容时返回 []。
 
 只返回 JSON 数组，例如：
-[{"content":"用户喜欢咖啡","category":"preference","importance":7,"source":"用户说喜欢咖啡"}]
+[{"kind":"user_fact","content":"用户喜欢咖啡","category":"preference","importance":7,"source":"用户说喜欢咖啡"},{"kind":"shared_episode","content":"我们一起完成了首次语音测试","category":"event","importance":8,"source":"一起测试语音"}]
 
 对话：
 ${conversation}`
@@ -233,7 +233,11 @@ function normalizeGeneratedFact(
   ) {
     return null
   }
-  const content = value.content.trim().slice(0, 40)
+  const kind =
+    value.kind === 'shared_episode' ? 'shared_episode' : 'user_fact'
+  const content = value.content
+    .trim()
+    .slice(0, kind === 'shared_episode' ? 80 : 40)
   const category = isValidCategory(value.category)
     ? value.category
     : 'other'
@@ -243,6 +247,7 @@ function normalizeGeneratedFact(
       ? value.importance
       : 5
   return {
+    kind,
     content,
     category,
     importance: clamp(Math.round(numericImportance), 1, 10),

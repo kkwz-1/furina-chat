@@ -8,8 +8,11 @@ export type MemoryCategory =
   | 'goal'
   | 'other'
 
+export type MemoryKind = 'user_fact' | 'shared_episode'
+
 export interface MemoryFact {
   id: string
+  kind: MemoryKind
   content: string
   category: MemoryCategory
   /** Long-term importance from 1 to 10. */
@@ -24,7 +27,7 @@ export interface MemoryFact {
 
 /** On-disk memory.json schema. */
 export interface MemoryStore {
-  version: 3
+  version: 4
   facts: MemoryFact[]
   /** Last attempt that actually produced at least one stored fact. */
   lastExtractedAt: number

@@ -166,6 +166,13 @@ async function ensureModelLoaded(
   }
 }
 
+export async function prewarmGptSovits(
+  settings: AppSettings,
+  signal?: AbortSignal,
+): Promise<void> {
+  await ensureModelLoaded(settings, signal)
+}
+
 // ===== TTS 合成 =====
 
 function resolveRefAudio(settings: AppSettings): string {

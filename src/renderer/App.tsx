@@ -37,7 +37,7 @@ const App: React.FC = () => {
     const store = useChatStore.getState()
     window.api.getSettings().then((s) => {
       store.setTheme(s.theme || 'dark')
-      store.setCharacterName(s.characterName || '芙宁娜')
+      store.setCharacterName('芙宁娜')
     }).catch(() => {
       store.setTheme('dark')
     })

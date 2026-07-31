@@ -54,6 +54,14 @@ npm run package
 
 详见 [迁移与隐私说明](docs/PRIVACY_AND_MIGRATION.md)。
 
+## 实时语音
+
+语音模式默认关闭，并在每次应用启动时保持关闭。启用后，renderer
+通过 AudioWorklet 持续产生 16 kHz PCM，主进程将其转发给本地
+Silero VAD + faster-whisper sidecar；开口会立即打断旧回复。Python
+和 Whisper 模型需要外置配置，详见 [本地实时语音指南](docs/VOICE.md)。
+本地语音不可用时，文字聊天仍可继续，且不会自动切换到云端 STT。
+
 ## TTS
 
 安装包只额外携带参考音频和 TTS 配置指南，不携带 Python 环境、ONNX 模型、GPT/SoVITS 权重或自动下载器。使用者需要自行准备外置运行环境和模型；配置方式见 [TTS 配置指南](docs/TTS.md)，打包后也可在应用 `resources/docs/TTS.md` 找到同一份指南。

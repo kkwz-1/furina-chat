@@ -37,8 +37,9 @@ export interface PublicFailure {
 export interface ActiveConversationRun {
   runId: string
   sessionId: string
-  userMessageId: string
+  userMessageId?: string
   assistantMessageId: string
+  origin?: 'text' | 'voice' | 'proactive'
   phase: ConversationRunPhase
   startedAt: number
 }

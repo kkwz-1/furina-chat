@@ -5,6 +5,8 @@ dist/
 .cache/
 coverage/
 test-results/
+__pycache__/
+*.pyc
 
 # Optional local voice models and training assets
 genie-tts-model/

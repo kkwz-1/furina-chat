@@ -1,11 +1,14 @@
 import {
   ipcMain,
   type BrowserWindow,
+  type IpcMainEvent,
   type IpcMainInvokeEvent,
+  type MessagePortMain,
 } from 'electron'
 import {
   IPC_CHANNELS,
 } from '../../shared/types'
+import type { CompanionCommand } from '../../shared/companion'
 import {
   MAX_MESSAGE_LENGTH,
   type ConversationCommand,
@@ -15,6 +18,14 @@ import {
   createProductionConversationRuntime,
 } from '../conversation/production'
 import type { ConversationRuntime } from '../conversation/runtime'
+import {
+  createCompanionRuntime,
+  type CompanionRuntime,
+} from '../companion/runtime'
+import { createLocalVoicePipeline } from '../voice/local-pipeline'
+import { isPcmChunk } from '../voice/pipeline'
+import { loadSettings } from '../storage/settings'
+import { prewarmConfiguredSpeech } from '../voice/speech-output'
 import type { WindowRegistry } from '../windows/registry'
 import { isValidSessionId } from '../storage/history'
 import { isTrustedMainFrameSender } from './trust'
@@ -23,11 +34,13 @@ import {
 } from '../windows/mascot-terminal'
 
 let conversationRuntime: ConversationRuntime | null = null
+let companionRuntime: CompanionRuntime | null = null
+let audioPort: MessagePortMain | null = null
 
 export function registerChatIpc(
   windows: WindowRegistry<BrowserWindow>,
-): ConversationRuntime {
-  if (conversationRuntime) return conversationRuntime
+): CompanionRuntime {
+  if (companionRuntime) return companionRuntime
 
   let mascotRunId: string | null = null
   let mascotAssistantMessageId: string | null = null
@@ -89,20 +102,87 @@ export function registerChatIpc(
       )
     },
   })
+  const voicePipeline = createLocalVoicePipeline()
+  companionRuntime = createCompanionRuntime({
+    conversation: conversationRuntime,
+    voice: voicePipeline,
+    settingsSnapshot: loadSettings,
+    createId: createRuntimeId,
+    now: Date.now,
+  })
+  companionRuntime.subscribe((update) => {
+    sendToWindow(
+      windows.getMain(),
+      IPC_CHANNELS.COMPANION_UPDATE,
+      update,
+    )
+    sendToWindow(
+      windows.getMascot(),
+      IPC_CHANNELS.COMPANION_UPDATE,
+      update,
+    )
+  })
 
   ipcMain.handle(
     IPC_CHANNELS.CONVERSATION_EXECUTE,
     async (event, input: unknown) => {
       assertTrustedMainRenderer(event, windows)
-      return conversationRuntime!.execute(parseConversationCommand(input))
+      const command = parseConversationCommand(input)
+      if (command.type === 'send') {
+        const result = await companionRuntime!.execute({
+          type: 'submitText',
+          text: command.text,
+        })
+        if (!result.conversationResult) {
+          throw new Error('TEXT_TURN_DID_NOT_START')
+        }
+        return result.conversationResult
+      }
+      return conversationRuntime!.execute(command)
     },
   )
   ipcMain.handle(IPC_CHANNELS.CONVERSATION_SNAPSHOT, (event) => {
     assertTrustedMainRenderer(event, windows)
     return conversationRuntime!.snapshot()
   })
+  ipcMain.handle(
+    IPC_CHANNELS.COMPANION_EXECUTE,
+    async (event, input: unknown) => {
+      assertTrustedMainRenderer(event, windows)
+      const command = parseCompanionCommand(input)
+      if (command.type === 'enableVoice') {
+        void prewarmConfiguredSpeech(loadSettings()).catch(() => {
+          console.warn(
+            '[TTS] Voice-mode prewarm failed; text replies remain available',
+          )
+        })
+      }
+      return companionRuntime!.execute(command)
+    },
+  )
+  ipcMain.handle(IPC_CHANNELS.COMPANION_SNAPSHOT, (event) => {
+    assertTrustedMainRenderer(event, windows)
+    return companionRuntime!.snapshot()
+  })
+  ipcMain.on(
+    IPC_CHANNELS.VOICE_AUDIO_PORT,
+    (event) => {
+      assertTrustedMainRendererEvent(event, windows)
+      if (event.ports.length !== 1) return
+      audioPort?.close()
+      const port = event.ports[0]
+      audioPort = port
+      port.on('message', ({ data }) => {
+        if (isPcmChunk(data)) voicePipeline.appendAudio(data)
+      })
+      port.on('close', () => {
+        if (audioPort === port) audioPort = null
+      })
+      port.start()
+    },
+  )
 
-  return conversationRuntime
+  return companionRuntime
 }
 
 export function getConversationRuntime(): ConversationRuntime {
@@ -164,6 +244,28 @@ function parseConversationCommand(input: unknown): ConversationCommand {
   }
 }
 
+function parseCompanionCommand(input: unknown): CompanionCommand {
+  if (!isRecord(input)) throw new Error('INVALID_COMPANION_COMMAND')
+  if (input.type === 'enableVoice' || input.type === 'disableVoice') {
+    return { type: input.type }
+  }
+  if (
+    input.type === 'setPlaybackActive'
+    && typeof input.active === 'boolean'
+  ) {
+    return { type: 'setPlaybackActive', active: input.active }
+  }
+  if (
+    input.type === 'submitText'
+    && typeof input.text === 'string'
+    && input.text.trim().length > 0
+    && input.text.length <= MAX_MESSAGE_LENGTH
+  ) {
+    return { type: 'submitText', text: input.text.trim() }
+  }
+  throw new Error('INVALID_COMPANION_COMMAND')
+}
+
 function parseIdentifier(value: unknown, _name: string): string {
   if (
     typeof value !== 'string'
@@ -186,6 +288,20 @@ function parseHistorySessionId(value: unknown): string {
 
 function assertTrustedMainRenderer(
   event: IpcMainInvokeEvent,
+  windows: WindowRegistry<BrowserWindow>,
+): void {
+  const main = windows.getMain()
+  if (
+    !main
+    || !windows.isMainSender(event.sender)
+    || !isTrustedMainFrameSender(event, main.webContents)
+  ) {
+    throw new Error('FORBIDDEN_IPC_SENDER')
+  }
+}
+
+function assertTrustedMainRendererEvent(
+  event: IpcMainEvent,
   windows: WindowRegistry<BrowserWindow>,
 ): void {
   const main = windows.getMain()
@@ -270,4 +386,8 @@ function reflectUpdateToMascot(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function createRuntimeId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
 }

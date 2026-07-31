@@ -71,6 +71,18 @@
       {
         "from": "docs/TTS.md",
         "to": "docs/TTS.md"
+      },
+      {
+        "from": "scripts/voice_sidecar.py",
+        "to": "voice/voice_sidecar.py"
+      },
+      {
+        "from": "scripts/voice_requirements.txt",
+        "to": "voice/requirements.txt"
+      },
+      {
+        "from": "docs/VOICE.md",
+        "to": "docs/VOICE.md"
       }
     ],
     "win": {

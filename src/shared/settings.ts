@@ -38,13 +38,13 @@ export interface SettingsKeyStatus {
   hasEmbeddingApiKey: boolean
 }
 
-export interface SettingsDocumentV2
+export interface SettingsDocumentV3
   extends NonSensitiveSettings,
     SettingsKeyStatus {
-  schemaVersion: 2
+  schemaVersion: 3
 }
 
-export interface SettingsView extends SettingsDocumentV2 {
+export interface SettingsView extends SettingsDocumentV3 {
   securityError?: SettingsSecurityError
 }
 

@@ -19,6 +19,7 @@ import {
   ConversationCancelledError,
   isConversationCancelled,
 } from '../conversation/runtime'
+import type { CharacterState } from '../character'
 
 const MAX_AGENT_ROUNDS = 8
 const MAX_RETRIES_PER_STEP = 2
@@ -31,6 +32,7 @@ export interface AgentExecutionOptions {
   onSentence?: (sentence: string) => void
   onTool?: (update: RuntimeToolUpdate) => void
   authorizeOpenWebpage?: (url: string) => Promise<void>
+  characterState?: Readonly<CharacterState>
 }
 
 function throwIfCancelled(signal: AbortSignal): void {
@@ -253,7 +255,11 @@ export async function synthesizeResponse(
       return `[步骤${result.stepId}: ${step?.description || '未知'}]\n${result.result}`
     })
     .join('\n\n')
-  const systemPrompt = buildSystemPrompt(options.settings, relevantFacts)
+  const systemPrompt = buildSystemPrompt(
+    options.settings,
+    relevantFacts,
+    options.characterState,
+  )
   const tokenSink = createTokenSink({
     onToken: options.onToken,
     onSentence: options.onSentence,

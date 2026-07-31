@@ -7,8 +7,8 @@ void test('audio queue replaces an old run and ignores a late reset from that ru
   const oldAudio = new Uint8Array([1])
   const newAudio = new Uint8Array([2])
 
-  queue.enqueue({ runId: 'run-old', audioData: oldAudio })
-  queue.enqueue({ runId: 'run-new', audioData: newAudio })
+  queue.enqueue(packet('run-old', 0, oldAudio))
+  queue.enqueue(packet('run-new', 0, newAudio))
 
   assert.equal(queue.size(), 1)
   assert.equal(queue.activeRunId(), 'run-new')
@@ -16,13 +16,13 @@ void test('audio queue replaces an old run and ignores a late reset from that ru
 
   const next = queue.take()
   assert.equal(next?.runId, 'run-new')
-  assert.equal(next?.audioData, newAudio)
+  assert.equal(next?.data, newAudio)
   assert.equal(queue.isCurrent(next), true)
 })
 
 void test('reset invalidates already taken audio so asynchronous decoding cannot revive it', () => {
   const queue = createAudioRunQueue()
-  queue.enqueue({ runId: 'run-1', audioData: new Uint8Array([1, 2, 3]) })
+  queue.enqueue(packet('run-1', 0, new Uint8Array([1, 2, 3])))
   const inFlight = queue.take()
   assert.ok(inFlight)
 
@@ -31,3 +31,30 @@ void test('reset invalidates already taken audio so asynchronous decoding cannot
   assert.equal(queue.size(), 0)
   assert.equal(queue.activeRunId(), null)
 })
+
+void test('audio queue drops duplicate and out-of-order packets', () => {
+  const queue = createAudioRunQueue()
+  queue.enqueue(packet('run-1', 1, new Uint8Array([1])))
+  queue.enqueue(packet('run-1', 1, new Uint8Array([2])))
+  queue.enqueue(packet('run-1', 0, new Uint8Array([3])))
+  queue.enqueue(packet('run-1', 2, new Uint8Array([4])))
+
+  assert.equal(queue.size(), 2)
+  assert.equal(queue.take()?.sequence, 1)
+  assert.equal(queue.take()?.sequence, 2)
+})
+
+function packet(
+  runId: string,
+  sequence: number,
+  data: Uint8Array,
+) {
+  return {
+    runId,
+    sequence,
+    format: 'wav' as const,
+    sampleRate: 32_000,
+    channels: 1 as const,
+    data,
+  }
+}

@@ -7,6 +7,7 @@ import {
   ConversationCancelledError,
   isConversationCancelled,
 } from '../conversation/runtime'
+import type { CharacterState } from '../character'
 
 export interface AgentResult {
   usedAgent: boolean
@@ -20,6 +21,7 @@ export interface AgentOptions {
   onSentence?(sentence: string): void
   onTool?(update: RuntimeToolUpdate): void
   authorizeOpenWebpage?(url: string): Promise<void>
+  characterState?: Readonly<CharacterState>
 }
 
 export async function runAgent(

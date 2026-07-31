@@ -4,6 +4,7 @@ import MessageBubble from './MessageBubble'
 import ChatInput from './ChatInput'
 import { useChatStore } from '../../store/chatStore'
 import type { PublicFailure } from '../../../shared/conversation'
+import VoiceControls from '../voice/VoiceControls'
 
 interface ChatWindowProps {
   messages: Message[]
@@ -86,6 +87,8 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
           {failure.message}
         </div>
       )}
+
+      <VoiceControls />
 
       <ChatInput
         onSend={onSend}

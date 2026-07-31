@@ -332,11 +332,16 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
     'refAudioPath',
     'promptText',
     'promptLang',
+    'voicePythonPath',
+    'voiceModelPath',
+    'voiceLanguage',
   ] as const
   const booleanKeys = [
     'embeddingEnabled',
     'memoryEnabled',
     'ttsEnabled',
+    'voiceProactivityEnabled',
+    'voiceDoNotDisturb',
     'clearApiKey',
     'clearTavilyApiKey',
     'clearEmbeddingApiKey',
@@ -362,7 +367,15 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
     output[key] = input[key]
   }
 
-  for (const key of ['vectorWeight', 'speedFactor'] as const) {
+  for (
+    const key of [
+      'vectorWeight',
+      'speedFactor',
+      'voiceQuietHoursStart',
+      'voiceQuietHoursEnd',
+      'voiceSilenceMinutes',
+    ] as const
+  ) {
     if (!Object.prototype.hasOwnProperty.call(input, key)) continue
     const value = input[key]
     if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -385,6 +398,27 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
       throw new Error('INVALID_SETTINGS')
     }
     output.ttsEngine = input.ttsEngine
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'voiceDevice')) {
+    if (
+      input.voiceDevice !== 'auto'
+      && input.voiceDevice !== 'cpu'
+      && input.voiceDevice !== 'cuda'
+    ) {
+      throw new Error('INVALID_SETTINGS')
+    }
+    output.voiceDevice = input.voiceDevice
+  }
+  if (Object.prototype.hasOwnProperty.call(input, 'voiceComputeType')) {
+    if (
+      input.voiceComputeType !== 'auto'
+      && input.voiceComputeType !== 'int8'
+      && input.voiceComputeType !== 'int8_float16'
+      && input.voiceComputeType !== 'float16'
+    ) {
+      throw new Error('INVALID_SETTINGS')
+    }
+    output.voiceComputeType = input.voiceComputeType
   }
 
   return output as SettingsUpdate
