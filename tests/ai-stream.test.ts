@@ -32,6 +32,47 @@ function streamOf(
   }
 }
 
+void test('tool-disabled turns neither advertise nor execute tools', async () => {
+  const requests: StreamModelRequest[] = []
+  let executed = false
+  const respond = createStreamResponder({
+    createStream: (request) => {
+      requests.push(request)
+      return Promise.resolve(streamOf({
+        choices: [{
+          delta: {
+            content: '安静地问候。',
+            tool_calls: [{
+              index: 0,
+              id: 'unexpected-tool',
+              function: {
+                name: 'web_search',
+                arguments: '{"query":"ignored"}',
+              },
+            }],
+          },
+        }],
+      }))
+    },
+    executeTool: () => {
+      executed = true
+      return Promise.resolve('should not run')
+    },
+    createId: (prefix) => `${prefix}-1`,
+  })
+
+  const result = await respond('主动问候', [], [], {
+    signal: new AbortController().signal,
+    settings: { ...DEFAULT_SETTINGS, apiKey: 'test-only' },
+    onToken: () => undefined,
+    toolsEnabled: false,
+  })
+
+  assert.equal(result, '安静地问候。')
+  assert.equal(requests[0]?.toolsEnabled, false)
+  assert.equal(executed, false)
+})
+
 void test('structured tool results keep the provider call id and use role tool', async () => {
   const requests: StreamModelRequest[] = []
   const responses = [

@@ -7,10 +7,13 @@ import type {
   ConversationSnapshot,
   ConversationUpdate,
 } from '../../shared/conversation'
+import type {
+  CompanionCommandResult,
+  CompanionSnapshot,
+  CompanionUpdate,
+} from '../../shared/companion'
+import type { AudioPacket } from '../../shared/audio'
 
-type AudioPayload =
-  | Uint8Array
-  | { runId: string; audioData: Uint8Array }
 type AudioResetPayload = { runId?: string }
 
 declare global {
@@ -37,6 +40,15 @@ declare global {
       getConversationSnapshot: () => Promise<ConversationSnapshot>
       onConversationUpdate: (
         cb: (update: ConversationUpdate) => void,
+      ) => () => void
+      enableVoice: () => Promise<CompanionCommandResult>
+      disableVoice: () => Promise<CompanionCommandResult>
+      setVoicePlaybackActive?: (
+        active: boolean,
+      ) => Promise<CompanionCommandResult>
+      getCompanionSnapshot: () => Promise<CompanionSnapshot>
+      onCompanionUpdate: (
+        cb: (update: CompanionUpdate) => void,
       ) => () => void
       getSettings: () => Promise<SettingsView>
       setSettings: (s: SettingsUpdate) => Promise<SettingsView>
@@ -65,12 +77,13 @@ declare global {
           outcome?: 'failed'
         }) => void,
       ) => () => void
-      onAudio: (cb: (payload: AudioPayload) => void) => () => void
+      onAudio: (cb: (payload: AudioPacket) => void) => () => void
       onAudioDone: (cb: (payload?: { runId?: string }) => void) => () => void
       onAudioReset: (cb: (payload: AudioResetPayload) => void) => () => void
       getAllFacts: () => Promise<
         Array<{
           id: string
+          kind: 'user_fact' | 'shared_episode'
           content: string
           category: string
           importance: number

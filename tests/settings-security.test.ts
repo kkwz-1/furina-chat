@@ -95,7 +95,7 @@ void test('SettingsStore migrates legacy plaintext only after encrypting it and 
   })
 
   const view = store.loadView()
-  assert.equal(view.schemaVersion, 2)
+  assert.equal(view.schemaVersion, 3)
   assert.equal(view.characterName, 'Legacy Furina')
   assert.equal(view.memoryEnabled, true)
   assert.equal(view.hasApiKey, true)
@@ -113,7 +113,7 @@ void test('SettingsStore migrates legacy plaintext only after encrypting it and 
   const persistedSettings = JSON.parse(
     readFileSync(settingsPath, 'utf8'),
   ) as Record<string, unknown>
-  assert.equal(persistedSettings.schemaVersion, 2)
+  assert.equal(persistedSettings.schemaVersion, 3)
   assert.equal(persistedSettings.memoryEnabled, true)
   assert.equal('apiKey' in persistedSettings, false)
   assert.equal('tavilyApiKey' in persistedSettings, false)
@@ -157,6 +157,17 @@ void test('SettingsStore defaults memory off for a new installation and preserve
   })
 
   assert.equal(store.loadView().memoryEnabled, false)
+  assert.equal(store.loadView().schemaVersion, 3)
+  assert.equal(store.loadView().voicePythonPath, '')
+  assert.equal(store.loadView().voiceModelPath, '')
+  assert.equal(store.loadView().voiceDevice, 'auto')
+  assert.equal(store.loadView().voiceComputeType, 'auto')
+  assert.equal(store.loadView().voiceLanguage, 'zh')
+  assert.equal(store.loadView().voiceProactivityEnabled, false)
+  assert.equal(store.loadView().voiceDoNotDisturb, false)
+  assert.equal(store.loadView().voiceQuietHoursStart, 23)
+  assert.equal(store.loadView().voiceQuietHoursEnd, 8)
+  assert.equal(store.loadView().voiceSilenceMinutes, 10)
 
   const configured = store.save({
     apiKey: 'sk-configured',

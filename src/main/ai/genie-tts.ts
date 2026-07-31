@@ -13,6 +13,7 @@
 import { spawn, type ChildProcess } from 'child_process'
 import { join } from 'path'
 import type { AppSettings } from '../../shared/types'
+import { FURINA_MANIFEST } from '../../shared/character'
 import { resolveAssetPath, findOnnxModelDir, findRefAudio } from '../utils/paths'
 import { killProcessTree } from '../utils/process'
 import {
@@ -227,7 +228,7 @@ export async function ensureCharacter(
       runSignal,
       async (lease) => {
         lease.assertCurrent()
-        const name = 'furina'
+        const name = FURINA_MANIFEST.voice.characterName
         const onnxDir =
           resolveAssetPath(settings.onnxModelDir?.trim() || '')
           || findOnnxModelDir()
@@ -235,7 +236,8 @@ export async function ensureCharacter(
           resolveAssetPath(settings.refAudioPath?.trim() || '')
           || findRefAudio()
         const refText =
-          settings.promptText?.trim() || '你好，我是芙宁娜'
+          settings.promptText?.trim()
+          || FURINA_MANIFEST.voice.promptText
         const lang = settings.promptLang?.trim() || 'zh'
 
         if (!onnxDir) {
@@ -298,7 +300,7 @@ export async function ensureCharacter(
 // ===== TTS 合成 =====
 
 /** Genie-TTS 音频参数（硬编码，与 TTSPlayer 一致） */
-const SAMPLE_RATE = 32000
+export const GENIE_SAMPLE_RATE = 32000
 const BYTES_PER_SAMPLE = 2   // 16-bit
 const NUM_CHANNELS = 1       // mono
 
@@ -307,7 +309,7 @@ const NUM_CHANNELS = 1       // mono
  */
 function buildWavHeader(pcmLength: number): Buffer {
   const header = Buffer.alloc(44)
-  const byteRate = SAMPLE_RATE * NUM_CHANNELS * BYTES_PER_SAMPLE
+  const byteRate = GENIE_SAMPLE_RATE * NUM_CHANNELS * BYTES_PER_SAMPLE
   const blockAlign = NUM_CHANNELS * BYTES_PER_SAMPLE
   const dataSize = pcmLength
 
@@ -318,7 +320,7 @@ function buildWavHeader(pcmLength: number): Buffer {
   header.writeUInt32LE(16, 16)          // fmt chunk size
   header.writeUInt16LE(1, 20)           // PCM format
   header.writeUInt16LE(NUM_CHANNELS, 22)
-  header.writeUInt32LE(SAMPLE_RATE, 24)
+  header.writeUInt32LE(GENIE_SAMPLE_RATE, 24)
   header.writeUInt32LE(byteRate, 28)
   header.writeUInt16LE(blockAlign, 32)
   header.writeUInt16LE(BYTES_PER_SAMPLE * 8, 34)
@@ -339,7 +341,28 @@ export async function synthesizeSpeech(
   settings: AppSettings,
   signal?: AbortSignal,
 ): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  for await (const chunk of synthesizePcmStream(text, settings, signal)) {
+    chunks.push(Buffer.from(chunk))
+  }
+  if (chunks.length === 0) {
+    throw new Error('Genie-TTS returned empty audio stream')
+  }
+  const pcm = Buffer.concat(chunks)
+  return Buffer.concat([buildWavHeader(pcm.length), pcm])
+}
+
+/**
+ * Exposes the server's existing raw PCM stream without buffering the complete
+ * utterance. Packets are always aligned to signed 16-bit mono samples.
+ */
+export async function* synthesizePcmStream(
+  text: string,
+  settings: AppSettings,
+  signal?: AbortSignal,
+): AsyncGenerator<Uint8Array, void, void> {
   const scope = createRunAbortScope(signal, TTS_TIMEOUT_MS)
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
 
   try {
     const response = await scope.race(
@@ -347,7 +370,7 @@ export async function synthesizeSpeech(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          character_name: 'furina',
+          character_name: FURINA_MANIFEST.voice.characterName,
           text,
           split_sentence: false,
         }),
@@ -362,27 +385,37 @@ export async function synthesizeSpeech(
       )
     }
 
-    // 流式收集原始 PCM chunks
-    const chunks: Buffer[] = []
-    const reader = response.body?.getReader()
+    reader = response.body?.getReader() ?? null
     if (!reader) {
       throw new Error('Genie-TTS response body is not readable')
     }
 
+    let carry: number | null = null
     while (true) {
       const { done, value } = await scope.race(reader.read())
       if (done) break
-      if (value) chunks.push(Buffer.from(value))
+      if (!value?.byteLength) continue
+      let bytes = value
+      if (carry !== null) {
+        const combined = new Uint8Array(value.byteLength + 1)
+        combined[0] = carry
+        combined.set(value, 1)
+        bytes = combined
+        carry = null
+      }
+      if (bytes.byteLength % 2 !== 0) {
+        carry = bytes[bytes.byteLength - 1]
+        bytes = bytes.subarray(0, bytes.byteLength - 1)
+      }
+      if (bytes.byteLength > 0) {
+        yield new Uint8Array(bytes)
+      }
     }
-
-    if (chunks.length === 0) {
-      throw new Error('Genie-TTS returned empty audio stream')
+    if (carry !== null) {
+      throw new Error('Genie-TTS returned unaligned PCM audio')
     }
-
-    const pcm = Buffer.concat(chunks)
-    const header = buildWavHeader(pcm.length)
-    return Buffer.concat([header, pcm])
   } finally {
+    await reader?.cancel().catch(() => {})
     scope.dispose()
   }
 }

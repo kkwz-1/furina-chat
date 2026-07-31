@@ -6,7 +6,7 @@ import {
   DEFAULT_RESOLVED_SETTINGS,
   type NonSensitiveSettings,
   type ResolvedAppSettings,
-  type SettingsDocumentV2,
+  type SettingsDocumentV3,
   type SettingsKeyStatus,
   type SettingsSecurityError,
   type SettingsUpdate,
@@ -44,6 +44,16 @@ const NON_SENSITIVE_KEYS = [
   'promptText',
   'promptLang',
   'speedFactor',
+  'voicePythonPath',
+  'voiceModelPath',
+  'voiceDevice',
+  'voiceComputeType',
+  'voiceLanguage',
+  'voiceProactivityEnabled',
+  'voiceDoNotDisturb',
+  'voiceQuietHoursStart',
+  'voiceQuietHoursEnd',
+  'voiceSilenceMinutes',
   'memoryEnabled',
 ] as const satisfies ReadonlyArray<keyof NonSensitiveSettings>
 
@@ -187,10 +197,9 @@ export class SettingsStore {
       legacySecrets,
     )
     const needsSanitization =
-      raw.schemaVersion !== 2 || containsSecretFields(raw)
+      raw.schemaVersion !== 3 || containsSecretFields(raw)
     if (
-      !needsSanitization
-      && !secretLoad.securityError
+      !secretLoad.securityError
       && hasMissingPersistedSecret(raw, secretLoad.secrets)
     ) {
       this.cached = {
@@ -377,6 +386,17 @@ function isValidSettingValue(
   if (key === 'ttsEngine') {
     return value === 'gpt-sovits' || value === 'genie'
   }
+  if (key === 'voiceDevice') {
+    return value === 'auto' || value === 'cpu' || value === 'cuda'
+  }
+  if (key === 'voiceComputeType') {
+    return (
+      value === 'auto'
+      || value === 'int8'
+      || value === 'int8_float16'
+      || value === 'float16'
+    )
+  }
   if (key === 'vectorWeight') {
     return (
       typeof value === 'number' &&
@@ -391,6 +411,22 @@ function isValidSettingValue(
       Number.isFinite(value) &&
       value >= 0.5 &&
       value <= 2
+    )
+  }
+  if (key === 'voiceQuietHoursStart' || key === 'voiceQuietHoursEnd') {
+    return (
+      typeof value === 'number'
+      && Number.isSafeInteger(value)
+      && value >= 0
+      && value <= 23
+    )
+  }
+  if (key === 'voiceSilenceMinutes') {
+    return (
+      typeof value === 'number'
+      && Number.isSafeInteger(value)
+      && value >= 1
+      && value <= 120
     )
   }
 
@@ -484,13 +520,13 @@ function sameSecrets(left: StoredSecrets, right: StoredSecrets): boolean {
 
 function createDocument(
   resolved: ResolvedAppSettings,
-): SettingsDocumentV2 {
+): SettingsDocumentV3 {
   const nonSensitive = {} as NonSensitiveSettings
   for (const key of NON_SENSITIVE_KEYS) {
     ;(nonSensitive as Record<string, unknown>)[key] = resolved[key]
   }
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     ...nonSensitive,
     ...keyStatus(resolved),
   }
@@ -545,7 +581,7 @@ function keyStatus(settings: ResolvedAppSettings): SettingsKeyStatus {
 
 function writeSettingsDocument(
   filePath: string,
-  document: SettingsDocumentV2,
+  document: SettingsDocumentV3,
 ): void {
   const directory = path.dirname(filePath)
   fs.mkdirSync(directory, { recursive: true })

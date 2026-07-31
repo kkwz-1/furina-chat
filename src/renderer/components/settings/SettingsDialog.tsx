@@ -34,6 +34,19 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
   const [promptText, setPromptText] = useState('')
   const [promptLang, setPromptLang] = useState('')
   const [speedFactor, setSpeedFactor] = useState(1.0)
+  const [voicePythonPath, setVoicePythonPath] = useState('')
+  const [voiceModelPath, setVoiceModelPath] = useState('')
+  const [voiceDevice, setVoiceDevice] =
+    useState<'auto' | 'cpu' | 'cuda'>('auto')
+  const [voiceComputeType, setVoiceComputeType] =
+    useState<'auto' | 'int8' | 'int8_float16' | 'float16'>('auto')
+  const [voiceLanguage, setVoiceLanguage] = useState('zh')
+  const [voiceProactivityEnabled, setVoiceProactivityEnabled] =
+    useState(false)
+  const [voiceDoNotDisturb, setVoiceDoNotDisturb] = useState(false)
+  const [voiceQuietHoursStart, setVoiceQuietHoursStart] = useState(23)
+  const [voiceQuietHoursEnd, setVoiceQuietHoursEnd] = useState(8)
+  const [voiceSilenceMinutes, setVoiceSilenceMinutes] = useState(10)
   const [hasApiKey, setHasApiKey] = useState(false)
   const [hasTavilyApiKey, setHasTavilyApiKey] = useState(false)
   const [hasEmbeddingApiKey, setHasEmbeddingApiKey] = useState(false)
@@ -53,7 +66,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
         setApiKey('')
         setTavilyApiKey('')
         setModel(s.model || '')
-        setCharacterName(s.characterName || '')
+        setCharacterName('芙宁娜')
         setMemoryEnabled(s.memoryEnabled ?? false)
         setEmbeddingEnabled(s.embeddingEnabled ?? false)
         setEmbeddingModel(s.embeddingModel || '')
@@ -72,6 +85,18 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
         setPromptText(s.promptText || '')
         setPromptLang(s.promptLang || 'zh')
         setSpeedFactor(s.speedFactor ?? 1.0)
+        setVoicePythonPath(s.voicePythonPath || '')
+        setVoiceModelPath(s.voiceModelPath || '')
+        setVoiceDevice(s.voiceDevice || 'auto')
+        setVoiceComputeType(s.voiceComputeType || 'auto')
+        setVoiceLanguage(s.voiceLanguage || 'zh')
+        setVoiceProactivityEnabled(
+          s.voiceProactivityEnabled ?? false,
+        )
+        setVoiceDoNotDisturb(s.voiceDoNotDisturb ?? false)
+        setVoiceQuietHoursStart(s.voiceQuietHoursStart ?? 23)
+        setVoiceQuietHoursEnd(s.voiceQuietHoursEnd ?? 8)
+        setVoiceSilenceMinutes(s.voiceSilenceMinutes ?? 10)
         setHasApiKey(s.hasApiKey)
         setHasTavilyApiKey(s.hasTavilyApiKey)
         setHasEmbeddingApiKey(s.hasEmbeddingApiKey)
@@ -106,6 +131,10 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
       ttsEnabled, ttsEngine, gptSovitsWorkPath, gptModelPath, sovitsModelPath, textLang,
       genieTtsWorkPath, onnxModelDir,
       refAudioPath, promptText, promptLang, speedFactor,
+      voicePythonPath, voiceModelPath, voiceDevice,
+      voiceComputeType, voiceLanguage,
+      voiceProactivityEnabled, voiceDoNotDisturb,
+      voiceQuietHoursStart, voiceQuietHoursEnd, voiceSilenceMinutes,
       clearApiKey, clearTavilyApiKey, clearEmbeddingApiKey,
     }
     if (apiKey.trim()) update.apiKey = apiKey.trim()
@@ -206,10 +235,17 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
             label="模型名称" value={model} onChange={setModel}
             placeholder="deepseek-v4-pro" hint="完整的模型 ID，如 deepseek-v4-pro、deepseek-v4-flash"
           />
-          <InputField
-            label="角色名称" value={characterName} onChange={setCharacterName}
-            placeholder="芙宁娜" hint="AI 伙伴的名字，会出现在对话和 System Prompt 中"
-          />
+          <div>
+            <p className="text-[11px] font-medium text-surface-500 dark:text-surface-400">
+              角色
+            </p>
+            <div className="mt-1 rounded-lg border border-surface-300 bg-surface-100 px-3 py-2 text-sm text-surface-700 dark:border-surface-600/50 dark:bg-surface-800 dark:text-surface-200">
+              芙宁娜
+              <span className="ml-2 text-[10px] text-surface-400">
+                首版固定绑定人设、音色与 Live2D
+              </span>
+            </div>
+          </div>
 
           <div className="border-t border-surface-200 dark:border-surface-700/30 pt-1" />
 
@@ -390,6 +426,106 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
               </div>
             </>
           )}
+
+          <div className="border-t border-surface-200 pt-3 dark:border-surface-700/30">
+            <p className="mb-3 text-[11px] font-medium text-surface-600 dark:text-surface-300">
+              本地实时语音
+            </p>
+            <div className="space-y-3">
+              <InputField
+                label="Python 路径"
+                value={voicePythonPath}
+                onChange={setVoicePythonPath}
+                placeholder="C:\Python311\python.exe"
+                hint="显式选择安装了 voice_requirements.txt 依赖的 Python；不会使用 shell。"
+              />
+              <InputField
+                label="faster-whisper 模型目录"
+                value={voiceModelPath}
+                onChange={setVoiceModelPath}
+                placeholder="D:\models\whisper-large-v3-turbo"
+                hint="模型保持外置，不会进入 Furina 安装包。"
+              />
+              <InputField
+                label="转写语言"
+                value={voiceLanguage}
+                onChange={setVoiceLanguage}
+                placeholder="zh"
+                hint="首版默认中文；可填写 faster-whisper 支持的语言代码。"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <SelectField
+                  label="设备"
+                  value={voiceDevice}
+                  onChange={(value) =>
+                    setVoiceDevice(value as typeof voiceDevice)}
+                  options={[
+                    ['auto', '自动'],
+                    ['cpu', 'CPU'],
+                    ['cuda', 'CUDA'],
+                  ]}
+                />
+                <SelectField
+                  label="计算精度"
+                  value={voiceComputeType}
+                  onChange={(value) =>
+                    setVoiceComputeType(
+                      value as typeof voiceComputeType,
+                    )}
+                  options={[
+                    ['auto', '自动'],
+                    ['int8', 'int8'],
+                    ['int8_float16', 'int8_float16'],
+                    ['float16', 'float16'],
+                  ]}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="border-t border-surface-200 pt-3 dark:border-surface-700/30">
+            <p className="mb-3 text-[11px] font-medium text-surface-600 dark:text-surface-300">
+              有限主动性
+            </p>
+            <ToggleField
+              label="允许主动问候与找话题"
+              checked={voiceProactivityEnabled}
+              onChange={setVoiceProactivityEnabled}
+            />
+            <div className="mt-3">
+              <ToggleField
+                label="立即勿扰"
+                checked={voiceDoNotDisturb}
+                onChange={setVoiceDoNotDisturb}
+              />
+            </div>
+            <div className="mt-3 grid grid-cols-3 gap-2">
+              <NumberField
+                label="勿扰开始"
+                value={voiceQuietHoursStart}
+                min={0}
+                max={23}
+                onChange={setVoiceQuietHoursStart}
+              />
+              <NumberField
+                label="勿扰结束"
+                value={voiceQuietHoursEnd}
+                min={0}
+                max={23}
+                onChange={setVoiceQuietHoursEnd}
+              />
+              <NumberField
+                label="安静分钟"
+                value={voiceSilenceMinutes}
+                min={1}
+                max={120}
+                onChange={setVoiceSilenceMinutes}
+              />
+            </div>
+            <p className="mt-2 text-[10px] text-surface-400 dark:text-surface-600">
+              默认 20 分钟冷却、每小时最多两次；转写、生成、播放或授权期间不会主动开口。
+            </p>
+          </div>
         </div>
 
         {/* Footer */}
@@ -482,6 +618,80 @@ const InputField: React.FC<{
       </p>
     )}
     {!testResult && <p className="mt-1 text-[10px] text-surface-400 dark:text-surface-600">{hint}</p>}
+  </div>
+)
+
+const ToggleField: React.FC<{
+  label: string
+  checked: boolean
+  onChange: (value: boolean) => void
+}> = ({ label, checked, onChange }) => (
+  <div className="flex items-center justify-between gap-3">
+    <label className="text-[11px] text-surface-500 dark:text-surface-400">
+      {label}
+    </label>
+    <button
+      type="button"
+      onClick={() => onChange(!checked)}
+      className={`relative h-5 w-9 rounded-full transition-colors ${
+        checked
+          ? 'bg-cyan-500/70'
+          : 'bg-surface-300 dark:bg-surface-700'
+      }`}
+    >
+      <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+        checked ? 'translate-x-4' : 'translate-x-0'
+      }`} />
+    </button>
+  </div>
+)
+
+const SelectField: React.FC<{
+  label: string
+  value: string
+  onChange: (value: string) => void
+  options: Array<[string, string]>
+}> = ({ label, value, onChange, options }) => (
+  <div>
+    <label className="mb-1 block text-[11px] font-medium text-surface-500 dark:text-surface-400">
+      {label}
+    </label>
+    <select
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      className="w-full rounded-lg border border-surface-300 bg-surface-100 px-2 py-2 text-xs text-surface-900 focus:outline-none dark:border-surface-600/50 dark:bg-surface-800 dark:text-white"
+    >
+      {options.map(([option, text]) => (
+        <option key={option} value={option}>{text}</option>
+      ))}
+    </select>
+  </div>
+)
+
+const NumberField: React.FC<{
+  label: string
+  value: number
+  min: number
+  max: number
+  onChange: (value: number) => void
+}> = ({ label, value, min, max, onChange }) => (
+  <div>
+    <label className="mb-1 block text-[10px] text-surface-500 dark:text-surface-400">
+      {label}
+    </label>
+    <input
+      type="number"
+      value={value}
+      min={min}
+      max={max}
+      onChange={(event) => {
+        const next = Number(event.target.value)
+        if (Number.isFinite(next)) {
+          onChange(Math.max(min, Math.min(max, Math.floor(next))))
+        }
+      }}
+      className="w-full rounded-lg border border-surface-300 bg-surface-100 px-2 py-2 text-xs text-surface-900 focus:outline-none dark:border-surface-600/50 dark:bg-surface-800 dark:text-white"
+    />
   </div>
 )
 

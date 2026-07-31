@@ -183,6 +183,78 @@ void test('the current user message is represented exactly once at the generatio
   releaseGeneration.resolve('完成')
 })
 
+void test('a proactive character turn stores only the assistant reply', async () => {
+  let capturedContext:
+    | Parameters<ConversationRuntimeDependencies['generate']>[0]
+    | undefined
+  let sequence = 0
+  const runtime = createConversationRuntime({
+    sessions: {
+      list: () => [],
+      load: () => null,
+      save: () => {},
+      delete: () => true,
+    },
+    generate: (context) => {
+      capturedContext = context
+      return Promise.resolve('早上好，旅行者。')
+    },
+    speak: async () => {},
+    createId: (prefix) => `${prefix}_${++sequence}`,
+    now: () => sequence,
+  })
+
+  await runtime.startTurn({
+    origin: 'proactive',
+    prompt: '在语音模式启动后自然地问候旅行者。',
+  })
+  await waitUntil(() => runtime.snapshot().run === null)
+
+  assert.deepEqual(
+    runtime.snapshot().messages.map(({ role, origin }) => ({
+      role,
+      origin,
+    })),
+    [{ role: 'assistant', origin: 'proactive' }],
+  )
+  assert.equal(capturedContext?.origin, 'proactive')
+  assert.equal(capturedContext?.userMessageId, undefined)
+})
+
+void test('a voice turn stores user and assistant messages with voice origin', async () => {
+  let sequence = 0
+  const runtime = createConversationRuntime({
+    sessions: {
+      list: () => [],
+      load: () => null,
+      save: () => {},
+      delete: () => true,
+    },
+    generate: () => Promise.resolve('听见了。'),
+    speak: () => Promise.resolve(),
+    createId: (prefix) => `${prefix}_${++sequence}`,
+    now: () => sequence,
+  })
+
+  await runtime.startTurn({
+    origin: 'voice',
+    prompt: '你听得见吗？',
+    visibleUserText: '你听得见吗？',
+  })
+  await waitUntil(() => runtime.snapshot().run === null)
+
+  assert.deepEqual(
+    runtime.snapshot().messages.map(({ role, origin }) => ({
+      role,
+      origin,
+    })),
+    [
+      { role: 'user', origin: 'voice' },
+      { role: 'assistant', origin: 'voice' },
+    ],
+  )
+})
+
 void test('TTS uses the same serial sentence seam and is aborted with the run', async () => {
   const speechStarted = deferred()
   const audioResets: string[] = []

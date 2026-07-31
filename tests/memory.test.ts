@@ -15,7 +15,7 @@ import { createMemoryRetriever } from '../src/main/memory/retriever'
 import { createMemoryExtractor } from '../src/main/memory/extractor'
 import type { MemoryFact } from '../src/main/memory/types'
 
-void test('memory store migrates v2 data and persists v3 extraction markers', (t) => {
+void test('memory store migrates v2 facts to v4 user facts', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'furina-memory-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const filePath = join(directory, 'memory.json')
@@ -45,6 +45,7 @@ void test('memory store migrates v2 data and persists v3 extraction markers', (t
     createId: () => 'unused',
   })
   assert.equal(store.getAllFacts()[0]?.content, '用户喜欢咖啡')
+  assert.equal(store.getAllFacts()[0]?.kind, 'user_fact')
 
   store.recordExtractionAttempt(5)
 
@@ -53,9 +54,42 @@ void test('memory store migrates v2 data and persists v3 extraction markers', (t
     lastExtractionAttemptAt: number
     lastExtractionMessageCount: number
   }
-  assert.equal(saved.version, 3)
+  assert.equal(saved.version, 4)
   assert.equal(saved.lastExtractionAttemptAt, 1_000)
   assert.equal(saved.lastExtractionMessageCount, 5)
+})
+
+void test('memory v1 and v3 documents also migrate to v4', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'furina-memory-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+
+  for (const version of [1, 3]) {
+    const filePath = join(directory, `memory-v${version}.json`)
+    writeFileSync(
+      filePath,
+      JSON.stringify({
+        version,
+        facts: [{
+          id: `mem_${version}`,
+          content: `legacy ${version}`,
+          category: 'event',
+          importance: 5,
+          createdAt: 1,
+          lastRetrievedAt: 0,
+          retrieveCount: 0,
+          source: '',
+        }],
+      }),
+    )
+    const store = createMemoryStore({ filePath, now: () => 2 })
+    store.recordExtractionAttempt(1)
+    const saved = JSON.parse(readFileSync(filePath, 'utf8')) as {
+      version: number
+      facts: MemoryFact[]
+    }
+    assert.equal(saved.version, 4)
+    assert.equal(saved.facts[0]?.kind, 'user_fact')
+  }
 })
 
 void test('memory store preserves a timestamped copy of a corrupted document', (t) => {
@@ -116,6 +150,7 @@ void test('memory store clear removes facts and extraction checkpoints', (t) => 
   })
   store.upsertFacts([
     {
+      kind: 'user_fact',
       content: '用户喜欢咖啡',
       category: 'preference',
       importance: 7,
@@ -353,6 +388,63 @@ void test('memory extraction skips the model when long-term memory is disabled',
   assert.equal(touchedCheckpoint, false)
 })
 
+void test('memory extraction preserves schema-valid shared episodes', async () => {
+  let stored: Array<{
+    kind: string
+    content: string
+    category: string
+  }> = []
+  const extractor = createMemoryExtractor({
+    getSettings: () => ({
+      memoryEnabled: true,
+      apiKey: 'configured',
+      model: 'test-model',
+      embeddingEnabled: false,
+    }),
+    getExtractionState: () => ({
+      lastAttemptAt: 0,
+      lastMessageCount: 0,
+    }),
+    recordExtractionAttempt: () => {},
+    generate: () =>
+      Promise.resolve(
+        JSON.stringify([
+          {
+            kind: 'shared_episode',
+            content: '我们一起规划了第一次桌面语音测试',
+            category: 'event',
+            importance: 8,
+            source: '一起测试语音',
+          },
+        ]),
+      ),
+    embed: () => Promise.resolve([]),
+    upsertFacts: (facts) => {
+      stored = facts
+      return []
+    },
+  })
+
+  await extractor.extractFacts(
+    Array.from({ length: 5 }, (_, index) => ({
+      role: index % 2 === 0 ? 'user' : 'assistant',
+      content: `这是一段足够长的共同经历对话内容 ${index + 1}`,
+    })).concat([
+      {
+        role: 'user',
+        content: '最后确认这次共同测试值得记住。',
+      },
+      {
+        role: 'user',
+        content: '并且这里补足第五个用户回合。',
+      },
+    ]),
+  )
+
+  assert.equal(stored[0]?.kind, 'shared_episode')
+  assert.equal(stored[0]?.category, 'event')
+})
+
 function fact(
   overrides: Partial<MemoryFact> &
     Pick<MemoryFact, 'id' | 'content'>,
@@ -360,6 +452,7 @@ function fact(
   return {
     id: overrides.id,
     content: overrides.content,
+    kind: overrides.kind ?? 'user_fact',
     category: overrides.category ?? 'preference',
     importance: overrides.importance ?? 5,
     createdAt: overrides.createdAt ?? 0,

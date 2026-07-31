@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react'
 import { useChatStore } from '../../store/chatStore'
 
 interface MemoryItem {
-  id: string; content: string; category: string; importance: number
+  id: string; kind: 'user_fact' | 'shared_episode'; content: string; category: string; importance: number
   createdAt: number; lastRetrievedAt: number; retrieveCount: number
   source: string; embedding?: number[]
 }
@@ -97,6 +97,13 @@ const MemoryViewerDialog: React.FC<Props> = ({ isOpen, onClose }) => {
                     )}
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                      fact.kind === 'shared_episode'
+                        ? 'bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border-cyan-500/20'
+                        : 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20'
+                    }`}>
+                      {fact.kind === 'shared_episode' ? '共同经历' : '用户事实'}
+                    </span>
                     <span className={`text-[10px] px-1.5 py-0.5 rounded border ${CATEGORY_COLORS[fact.category] || CATEGORY_COLORS.other}`}>
                       {CATEGORY_LABELS[fact.category] || fact.category}
                     </span>

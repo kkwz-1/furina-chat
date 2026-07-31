@@ -15,6 +15,7 @@ import {
 import type { AppSettings } from '../../shared/types'
 import type { MemoryFact } from '../memory'
 import type { RuntimeToolUpdate } from '../../shared/conversation'
+import type { CharacterState } from '../character'
 
 export interface ToolInvocation {
   id: string
@@ -51,6 +52,7 @@ export type StreamModelMessage =
 export interface StreamModelRequest {
   model: string
   messages: StreamModelMessage[]
+  toolsEnabled?: boolean
 }
 
 export interface StreamModelChunk {
@@ -89,6 +91,8 @@ export interface StreamResponseOptions {
   onSentence?(sentence: string): void
   onTool?(update: RuntimeToolUpdate): void
   authorizeOpenWebpage?(url: string): Promise<void>
+  toolsEnabled?: boolean
+  characterState?: Readonly<CharacterState>
 }
 
 type HistoryMessage = {
@@ -121,7 +125,11 @@ export function createStreamResponder(
     throwIfCancelled(signal)
     if (!settings.apiKey) throw new Error('API key is not configured')
 
-    const systemPrompt = buildSystemPrompt(settings, relevantFacts)
+    const systemPrompt = buildSystemPrompt(
+      settings,
+      relevantFacts,
+      options.characterState,
+    )
     const messages: StreamModelMessage[] = [
       { role: 'system', content: systemPrompt },
       ...history.map(toModelHistoryMessage),
@@ -148,7 +156,9 @@ const productionAdapters: StreamResponseAdapters = {
         messages:
           request.messages as OpenAI.Chat.Completions.ChatCompletionMessageParam[],
         stream: true,
-        tools: FUNCTION_DEFINITIONS as never,
+        ...(request.toolsEnabled === false
+          ? {}
+          : { tools: FUNCTION_DEFINITIONS as never }),
         temperature: 0.8,
         max_tokens: 2_048,
       },
@@ -185,7 +195,7 @@ async function doStreamLoop(
     }
 
     allText += visibleText
-    if (toolCalls.length === 0) break
+    if (toolCalls.length === 0 || options.toolsEnabled === false) break
 
     let toolResults = ''
     const completedTools: Array<{
@@ -368,6 +378,7 @@ async function streamOneRound(
     {
       model: options.settings.model,
       messages,
+      toolsEnabled: options.toolsEnabled,
     },
     options.settings,
     options.signal,

@@ -14,6 +14,7 @@ const IPC_CHANNELS = {
   CHAT_AUDIO: 'chat:audio',
   CHAT_AUDIO_DONE: 'chat:audio-done',
   CHAT_AUDIO_RESET: 'chat:audio-reset',
+  COMPANION_UPDATE: 'companion:update',
 } as const
 
 function listen<T>(
@@ -58,4 +59,6 @@ contextBridge.exposeInMainWorld('api', {
     listen(IPC_CHANNELS.CHAT_AUDIO_DONE, callback),
   onAudioReset: (callback: (payload: unknown) => void) =>
     listen(IPC_CHANNELS.CHAT_AUDIO_RESET, callback),
+  onCompanionUpdate: (callback: (payload: unknown) => void) =>
+    listen(IPC_CHANNELS.COMPANION_UPDATE, callback),
 })

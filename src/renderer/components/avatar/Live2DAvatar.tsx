@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useCallback } from 'react'
 import type { Expression } from '../../../shared/types'
+import { FURINA_MANIFEST } from '../../../shared/character'
 
 interface Live2DAvatarProps {
   expression: Expression
@@ -30,7 +31,7 @@ const EXPRESSION_MAP: Partial<Record<Expression, string>> = {
 }
 
 // 嘴巴动画参数
-const MODEL_PATH = './model/芙宁娜.model3.json'
+const MODEL_PATH = FURINA_MANIFEST.live2d.modelPath
 
 // 鼠标视线跟随参数
 const MOUSE_TRACK_INTERVAL_MS = 50

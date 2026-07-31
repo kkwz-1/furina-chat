@@ -26,6 +26,7 @@ import {
 } from './ai/gpt-sovits-tts'
 import { loadSettings } from './storage/settings'
 import { configureSingleInstance } from './windows/single-instance'
+import { isTrustedAudioMediaRequest } from './security/microphone'
 
 const isDev = !app.isPackaged
 const SHUTDOWN_TIMEOUT_MS = 2_000
@@ -77,6 +78,7 @@ function createMainWindow(): BrowserWindow {
   })
   setMainWindow(main)
   main.center()
+  configureMicrophonePermissions(main)
 
   main.webContents.setWindowOpenHandler(({ url: rawUrl }) => {
     try {
@@ -105,6 +107,35 @@ function createMainWindow(): BrowserWindow {
     void main.loadFile(join(__dirname, '../renderer/index.html'))
   }
   return main
+}
+
+function configureMicrophonePermissions(main: BrowserWindow): void {
+  const appSession = main.webContents.session
+  appSession.setPermissionCheckHandler(
+    (webContents, permission, _origin, details) =>
+      isTrustedAudioMediaRequest({
+        trustedSender: webContents === main.webContents,
+        permission,
+        isMainFrame: details.isMainFrame,
+        mediaTypes: details.mediaType ? [details.mediaType] : [],
+      }),
+  )
+  appSession.setPermissionRequestHandler(
+    (webContents, permission, callback, details) => {
+      const mediaTypes =
+        'mediaTypes' in details && Array.isArray(details.mediaTypes)
+          ? details.mediaTypes
+          : []
+      callback(
+        isTrustedAudioMediaRequest({
+          trustedSender: webContents === main.webContents,
+          permission,
+          isMainFrame: details.isMainFrame,
+          mediaTypes,
+        }),
+      )
+    },
+  )
 }
 
 function createMascotWindow(): BrowserWindow {

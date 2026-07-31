@@ -1,6 +1,9 @@
+import { app } from 'electron'
+import { join } from 'node:path'
 import type { Message } from '../../shared/types'
 import type { ConversationUpdate } from '../../shared/conversation'
 import type { ResolvedAppSettings } from '../../shared/settings'
+import type { AudioPacket } from '../../shared/audio'
 import {
   createConversationRuntime,
   isConversationCancelled,
@@ -19,14 +22,15 @@ import { runAgent } from '../ai/agent'
 import { streamResponse } from '../ai/stream'
 import { getOrCreateClient } from '../ai/client'
 import {
-  ensureCharacter,
   stopTTS as stopGenieTTS,
-  synthesizeSpeech,
 } from '../ai/genie-tts'
 import {
   stopTTS as stopGptSovitsTTS,
-  synthesizeSentence,
 } from '../ai/gpt-sovits-tts'
+import {
+  createProductionSpeechSynthesizer,
+  type ResettableSpeechSynthesizer,
+} from '../voice/speech-output'
 import { createMemoryRetriever } from '../memory/retriever'
 import {
   createMemoryExtractor,
@@ -41,13 +45,19 @@ import {
   upsertFacts,
 } from '../memory/store'
 import type { MemoryFact } from '../memory/types'
+import {
+  createCharacterStateStore,
+  evolveCharacterState,
+  type CharacterStateStore,
+} from '../character'
+import { APP_DATA_DIR } from '../../shared/constants'
 
 const MAX_MODEL_HISTORY = 24
 const REANCHOR_INTERVAL = 7
 
 export interface ConversationRuntimeOutput {
   update(update: ConversationUpdate): void
-  audio(payload: { runId: string; audioData: Uint8Array }): void
+  audio(payload: AudioPacket): void
   audioDone(payload: { runId: string }): void
   audioReset(payload: { runId: string }): void
 }
@@ -55,10 +65,18 @@ export interface ConversationRuntimeOutput {
 export function createProductionConversationRuntime(
   output: ConversationRuntimeOutput,
 ): ConversationRuntime {
+  const characterState = createCharacterStateStore({
+    filePath: join(
+      app.getPath('userData'),
+      APP_DATA_DIR,
+      'character-state.json',
+    ),
+  })
   const activeTtsEngines = new Map<
     string,
     ResolvedAppSettings['ttsEngine']
   >()
+  const speechSynthesizer = createProductionSpeechSynthesizer()
   const runtime = createConversationRuntime({
     sessions: {
       list: listSessions,
@@ -77,13 +95,23 @@ export function createProductionConversationRuntime(
       },
       delete: deleteSession,
     },
-    generate: (context) => generateConversationReply(context, output),
+    generate: (context) =>
+      generateConversationReply(
+        context,
+        output,
+        characterState,
+        speechSynthesizer,
+      ),
     speak: async (context) => {
       const settings =
         context.settingsSnapshot as Readonly<ResolvedAppSettings>
       activeTtsEngines.set(context.runId, settings.ttsEngine)
       try {
-        await synthesizeConversationSentence(context, output)
+        await synthesizeConversationSentence(
+          context,
+          output,
+          speechSynthesizer,
+        )
       } finally {
         activeTtsEngines.delete(context.runId)
       }
@@ -93,6 +121,7 @@ export function createProductionConversationRuntime(
     settingsSnapshot: () => ({ ...loadResolvedSettings() }),
     onAudioReset: (runId) => {
       output.audioReset({ runId })
+      speechSynthesizer.reset(runId)
       const engine = activeTtsEngines.get(runId)
       activeTtsEngines.delete(runId)
       if (engine === 'genie') void stopGenieTTS()
@@ -106,10 +135,13 @@ export function createProductionConversationRuntime(
 async function generateConversationReply(
   context: RunContext,
   output: ConversationRuntimeOutput,
+  characterStateStore: CharacterStateStore,
+  speechSynthesizer: ResettableSpeechSynthesizer,
 ): Promise<string> {
   const settings = context.settingsSnapshot as Readonly<ResolvedAppSettings>
   if (!settings.apiKey) throw new Error('API key is not configured')
   const memory = createRunMemory(settings as ResolvedAppSettings)
+  const characterState = characterStateStore.snapshot()
 
   const recentMessages = buildModelHistory(context.history).slice(-12)
 
@@ -140,20 +172,24 @@ async function generateConversationReply(
       context.emitTool(update),
     authorizeOpenWebpage: (url: string) =>
       context.requestWebpageAuthorization(url),
+    characterState,
   }
+  const toolsEnabled = context.origin !== 'proactive'
 
   let response: string | null = null
-  try {
-    const agentResult = await runAgent(
-      context.text,
-      recentMessages,
-      relevantFacts,
-      agentOptions,
-    )
-    if (agentResult?.usedAgent) response = agentResult.finalResponse
-  } catch (error) {
-    throwIfCancelled(error, context.rootAbortSignal)
-    console.warn('[Agent] recoverable failure; using direct generation')
+  if (toolsEnabled) {
+    try {
+      const agentResult = await runAgent(
+        context.text,
+        recentMessages,
+        relevantFacts,
+        agentOptions,
+      )
+      if (agentResult?.usedAgent) response = agentResult.finalResponse
+    } catch (error) {
+      throwIfCancelled(error, context.rootAbortSignal)
+      console.warn('[Agent] recoverable failure; using direct generation')
+    }
   }
 
   if (response === null) {
@@ -171,6 +207,8 @@ async function generateConversationReply(
         onTool: (update) => context.emitTool(update),
         authorizeOpenWebpage: (url) =>
           context.requestWebpageAuthorization(url),
+        toolsEnabled,
+        characterState,
       },
     )
   }
@@ -178,47 +216,43 @@ async function generateConversationReply(
   await context.waitForSpeech()
   if (settings.ttsEnabled) {
     output.audioDone({ runId: context.runId })
+    speechSynthesizer.reset(context.runId)
   }
   if (settings.memoryEnabled) {
     await extractConversationMemory(context, response, memory.extractor)
   }
+  await evolveCharacterState(
+    {
+      userText: context.text,
+      assistantText: response,
+      origin: context.origin,
+      state: characterState,
+      settings,
+      signal: context.rootAbortSignal,
+    },
+    characterStateStore,
+  )
   return response
 }
 
 async function synthesizeConversationSentence(
   context: SpeechContext,
   output: ConversationRuntimeOutput,
+  synthesizer: ResettableSpeechSynthesizer,
 ): Promise<void> {
   const settings =
     context.settingsSnapshot as Readonly<ResolvedAppSettings>
   if (!settings.ttsEnabled) return
-  let wav: Buffer
-  if (settings.ttsEngine === 'genie') {
-    await ensureCharacter(
-      settings as ResolvedAppSettings,
-      context.signal,
-    )
-    wav = await synthesizeSpeech(
-      context.text,
-      settings as ResolvedAppSettings,
-      context.signal,
-    )
-  } else {
-    wav = await synthesizeSentence(
-      context.text,
-      settings as ResolvedAppSettings,
-      context.signal,
-    )
+  for await (
+    const packet of synthesizer.synthesize(context.text, {
+      runId: context.runId,
+      signal: context.signal,
+      settings,
+    })
+  ) {
+    if (context.signal.aborted) return
+    output.audio(packet)
   }
-  if (context.signal.aborted) return
-  output.audio({
-    runId: context.runId,
-    audioData: new Uint8Array(
-      wav.buffer,
-      wav.byteOffset,
-      wav.byteLength,
-    ),
-  })
 }
 
 async function extractConversationMemory(
@@ -237,11 +271,13 @@ async function extractConversationMemory(
         role: message.role,
         content: message.content,
       })),
-    {
-      id: context.userMessageId,
-      role: 'user',
-      content: context.text,
-    },
+    ...(context.userMessageId
+      ? [{
+          id: context.userMessageId,
+          role: 'user',
+          content: context.text,
+        }]
+      : []),
     {
       id: context.assistantMessageId,
       role: 'assistant',
