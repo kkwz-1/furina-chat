@@ -27,9 +27,6 @@ declare global {
       deleteSession: (
         sessionId: string,
       ) => Promise<ConversationCommandResult>
-      deleteMessage: (
-        messageId: string,
-      ) => Promise<ConversationCommandResult>
       authorizeWebpage: (
         requestId: string,
         allowed: boolean,

@@ -13,6 +13,7 @@ import {
 } from '../storage/settings'
 import { getConversationRuntime } from './chat.ipc'
 import { completeText, selectedModel } from '../agent/models'
+import { resolveEmbeddingConfig } from '../memory/embedding'
 import { isTrustedMainFrameSender } from './trust'
 
 const MAX_SETTING_STRING_LENGTH = 32_768
@@ -112,31 +113,27 @@ export function registerStorageIpc(
         }
 
         if (service === 'embedding') {
-          const embeddingKey =
-            settings.embeddingApiKey || settings.apiKey
-          const embeddingURL =
-            settings.embeddingBaseURL || settings.baseURL
-          if (!embeddingKey) {
+          const resolved = resolveEmbeddingConfig(settings)
+          if (!resolved) {
+            const hasKey = Boolean(
+              (settings.embeddingApiKey ?? '').trim() ||
+                (settings.provider === 'openai' && (settings.openaiApiKey ?? '').trim()) ||
+                (settings.provider === 'custom' && (settings.apiKey ?? '').trim()),
+            )
             return {
               ok: false,
-              message: '尚未配置嵌入 API Key',
-            }
-          }
-          if (!embeddingURL) {
-            return {
-              ok: false,
-              message: '尚未配置嵌入 API 地址',
+              message: hasKey ? '尚未配置嵌入 API 地址' : '尚未配置嵌入 API Key',
             }
           }
 
           const client = new OpenAI({
-            apiKey: embeddingKey,
-            baseURL: embeddingURL,
+            apiKey: resolved.apiKey,
+            baseURL: resolved.baseURL,
             timeout: 10_000,
           })
           const start = Date.now()
           await client.embeddings.create({
-            model: settings.embeddingModel,
+            model: settings.embeddingModel || 'text-embedding-3-small',
             input: '测试',
           })
           return {

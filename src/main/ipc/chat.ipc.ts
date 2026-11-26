@@ -137,12 +137,6 @@ function parseConversationCommand(input: unknown): ConversationCommand {
         commandId,
         sessionId: parseHistorySessionId(input.sessionId),
       }
-    case 'deleteMessage':
-      return {
-        type: 'deleteMessage',
-        commandId,
-        messageId: parseIdentifier(input.messageId, 'messageId'),
-      }
     case 'authorizeTool':
     case 'authorizeWebpage':
       if (typeof input.allowed !== 'boolean') {

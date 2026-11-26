@@ -79,12 +79,6 @@ contextBridge.exposeInMainWorld('api', {
       commandId: createCommandId(),
       sessionId,
     }),
-  deleteMessage: (messageId: string) =>
-    execute({
-      type: 'deleteMessage',
-      commandId: createCommandId(),
-      messageId,
-    }),
   authorizeWebpage: (requestId: string, allowed: boolean) =>
     execute({
       type: 'authorizeWebpage',
