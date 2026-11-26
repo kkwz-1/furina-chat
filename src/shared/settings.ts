@@ -2,11 +2,15 @@ import {
   DEFAULT_SETTINGS,
   type AppSettings,
 } from './types'
+import type { VoiceRuntimeSource } from './voice-environment'
 
 export const SECRET_SETTING_KEYS = [
   'apiKey',
   'tavilyApiKey',
   'embeddingApiKey',
+  'openaiApiKey',
+  'anthropicApiKey',
+  'geminiApiKey',
 ] as const
 
 export type SecretSettingKey = (typeof SECRET_SETTING_KEYS)[number]
@@ -33,6 +37,9 @@ export interface SettingsSecurityError {
 }
 
 export interface SettingsKeyStatus {
+  hasOpenaiApiKey: boolean
+  hasAnthropicApiKey: boolean
+  hasGeminiApiKey: boolean
   hasApiKey: boolean
   hasTavilyApiKey: boolean
   hasEmbeddingApiKey: boolean
@@ -46,6 +53,7 @@ export interface SettingsDocumentV3
 
 export interface SettingsView extends SettingsDocumentV3 {
   securityError?: SettingsSecurityError
+  voiceRuntimeSource?: VoiceRuntimeSource
 }
 
 export interface SettingsUpdate
@@ -54,6 +62,9 @@ export interface SettingsUpdate
   clearApiKey?: boolean
   clearTavilyApiKey?: boolean
   clearEmbeddingApiKey?: boolean
+  clearOpenaiApiKey?: boolean
+  clearAnthropicApiKey?: boolean
+  clearGeminiApiKey?: boolean
 }
 
 export const DEFAULT_RESOLVED_SETTINGS: ResolvedAppSettings = {

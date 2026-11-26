@@ -7,6 +7,7 @@ type WindowGetter = () => BrowserWindow | null
 export interface WindowIpcDependencies {
   getMainWindow: WindowGetter
   getMascotWindow: WindowGetter
+  ensureMascot?: WindowGetter
 }
 
 function fromWindow(event: IpcMainEvent, window: BrowserWindow | null): boolean {
@@ -20,6 +21,7 @@ function fromWindow(event: IpcMainEvent, window: BrowserWindow | null): boolean 
 export function registerWindowIpc({
   getMainWindow,
   getMascotWindow,
+  ensureMascot,
 }: WindowIpcDependencies): void {
   ipcMain.on(IPC_CHANNELS.WINDOW_MINIMIZE, (event) => {
     const main = getMainWindow()
@@ -52,8 +54,11 @@ export function registerWindowIpc({
     mascotFromMain(event)?.hide()
   })
   ipcMain.on(IPC_CHANNELS.MASCOT_TOGGLE, (event) => {
-    const mascot = mascotFromMain(event)
+    if (!fromWindow(event, getMainWindow())) return
+    const existing = getMascotWindow()
+    const mascot = existing ?? ensureMascot?.()
     if (!mascot) return
+    if (!existing) { mascot.show(); return }
     if (mascot.isVisible()) mascot.hide()
     else mascot.show()
   })

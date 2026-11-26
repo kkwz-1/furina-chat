@@ -26,7 +26,10 @@ interface VoicePipelineEventBase {
 export type VoicePipelineEvent =
   | (VoicePipelineEventBase & { type: 'session.ready' })
   | (VoicePipelineEventBase & { type: 'speech.started' })
-  | (VoicePipelineEventBase & { type: 'speech.stopped' })
+  | (VoicePipelineEventBase & {
+      type: 'speech.stopped'
+      segmentationMs?: number
+    })
   | (VoicePipelineEventBase & {
       type: 'transcription.completed'
       text: string
@@ -156,7 +159,12 @@ export function isVoicePipelineEvent(
     case 'session.ready':
     case 'speech.started':
     case 'speech.stopped':
-      return true
+      return value.segmentationMs === undefined
+        || (
+          typeof value.segmentationMs === 'number'
+          && Number.isFinite(value.segmentationMs)
+          && value.segmentationMs >= 0
+        )
     case 'transcription.completed':
       return typeof value.text === 'string'
     case 'pipeline.error':

@@ -37,6 +37,7 @@ interface ChatState {
   removeMessage: (id: string) => void
   setExpression: (expression: Expression) => void
 
+  companionEnabled: boolean
   settingsOpen: boolean
   setSettingsOpen: (value: boolean) => void
   memoryViewerOpen: boolean
@@ -136,6 +137,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
   setExpression: (expression) => set({ expression }),
 
+  companionEnabled: false,
   settingsOpen: false,
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   memoryViewerOpen: false,

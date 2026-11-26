@@ -15,10 +15,10 @@ const StreamingText: React.FC<StreamingTextProps> = ({
   isStreaming,
 }) => {
   return (
-    <span className="whitespace-pre-wrap break-words">
-      {renderLines(text)}
+    <div className="whitespace-pre-wrap break-words">
+      {text.split(/```/).map((part, index) => index % 2 === 0 ? <React.Fragment key={index}>{renderLines(part)}</React.Fragment> : <pre key={index} className="my-3 max-w-full overflow-x-auto whitespace-pre rounded-lg bg-surface-200 dark:bg-surface-950 p-3 text-xs"><code>{part.replace(/^[^\n]*\n/, "")}</code></pre>)}
       {isStreaming && <span className="typing-cursor" />}
-    </span>
+    </div>
   )
 }
 

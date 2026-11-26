@@ -1,6 +1,6 @@
 # 第三方与素材声明
 
-本项目使用的主要开源组件包括 Electron、React、Zustand、PixiJS、pixi-live2d-display、OpenAI Node SDK、Vite、TypeScript、Tailwind CSS 和 ESLint。各组件版权与许可仍归原作者所有；正式分发时应随安装包保留依赖许可信息。
+本项目使用的主要开源组件包括 Pi（@earendil-works/pi-coding-agent、pi-ai）、Electron、React、Zustand、PixiJS、pixi-live2d-display、OpenAI Node SDK、Vite、TypeScript、Tailwind CSS 和 ESLint。各组件版权与许可仍归原作者所有；正式分发时应随安装包保留依赖许可信息。
 
 Electron 版本支持政策与版本记录：
 
@@ -21,3 +21,9 @@ Electron 版本支持政策与版本记录：
 - GPT/SoVITS、ONNX 模型和训练数据许可。
 
 安装包不包含外置 TTS 模型或训练权重。
+
+## 文件搜索工具
+
+安装包包含 [ripgrep 14.1.1](https://github.com/BurntSushi/ripgrep/releases/tag/14.1.1) 和 [fd 10.2.0](https://github.com/sharkdp/fd/releases/tag/v10.2.0) 的 Windows x64 程序。构建时校验固定 SHA-256，许可证随包保存在 resources/pi-tools/licenses。
+
+Pi 0.85.1 的 find/grep 启动参数有一处小型 Windows 适配：scripts/prepare-pi.mjs 添加 windowsHide，避免搜索弹出控制台。升级 Pi 时该脚本会要求复核。

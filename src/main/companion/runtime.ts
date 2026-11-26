@@ -21,6 +21,7 @@ import type {
   VoicePipelineEvent,
 } from '../voice/pipeline'
 import { decideProactiveTurn } from './proactive-policy'
+import type { VoiceSessionDiagnostics } from '../voice/diagnostics'
 
 export interface CompanionVoiceSettings {
   voicePythonPath: string
@@ -47,6 +48,7 @@ export interface CompanionRuntimeDependencies {
     delayMs: number,
   ): unknown
   cancelSchedule?(handle: unknown): void
+  diagnostics?: VoiceSessionDiagnostics
 }
 
 export interface CompanionRuntime {
@@ -148,6 +150,8 @@ class CompanionRuntimeImpl implements CompanionRuntime {
         return this.enableVoice()
       case 'disableVoice':
         return this.disableVoice()
+      case 'recoverVoice':
+        return this.recoverVoice()
       case 'submitText':
         this.recordActivity()
         return this.submitTurn({
@@ -157,6 +161,8 @@ class CompanionRuntimeImpl implements CompanionRuntime {
         })
       case 'setPlaybackActive':
         return this.setPlaybackActive(command.active)
+      case 'captureFailed':
+        return this.captureFailed(command.reason)
     }
   }
 
@@ -223,6 +229,40 @@ class CompanionRuntimeImpl implements CompanionRuntime {
     return this.okResult()
   }
 
+  private async recoverVoice(): Promise<CompanionCommandResult> {
+    if (!this.voiceEnabled) return this.okResult()
+    await this.dependencies.voice.stop().catch(() => {})
+    this.cancelProactiveSchedule()
+    this.voiceEnabled = false
+    this.activeUtteranceId = null
+    this.latestRevisions.clear()
+    this.playbackActive = false
+    return this.enableVoice()
+  }
+
+  private async captureFailed(
+    reason:
+      | 'permission_denied'
+      | 'device_lost'
+      | 'audio_context_failed',
+  ): Promise<CompanionCommandResult> {
+    const command: ConversationCommand = {
+      type: 'cancel',
+      commandId: this.dependencies.createId('capture_failure'),
+    }
+    await this.dependencies.conversation.execute(command).catch(() => {})
+    await this.dependencies.voice.stop().catch(() => {})
+    this.cancelProactiveSchedule()
+    this.voiceEnabled = false
+    this.activeUtteranceId = null
+    this.latestRevisions.clear()
+    this.playbackActive = false
+    this.failure = captureFailure(reason)
+    this.phase = 'error'
+    this.publish()
+    return { ok: false, snapshot: this.snapshot() }
+  }
+
   private setPlaybackActive(active: boolean): CompanionCommandResult {
     if (this.playbackActive === active) return this.okResult()
     this.playbackActive = active
@@ -230,6 +270,10 @@ class CompanionRuntimeImpl implements CompanionRuntime {
       this.cancelProactiveSchedule()
       if (this.voiceEnabled) this.phase = 'speaking'
     } else {
+      this.dependencies.diagnostics?.record({
+        type: 'playback.stopped',
+        at: this.dependencies.now(),
+      })
       this.lastActivityAt = this.dependencies.now()
       if (
         this.voiceEnabled
@@ -255,6 +299,12 @@ class CompanionRuntimeImpl implements CompanionRuntime {
         this.scheduleProactiveCheck(3_000)
         return
       case 'speech.started': {
+        this.dependencies.diagnostics?.record({
+          type: 'speech.started',
+          utteranceId: event.utteranceId,
+          at: event.at,
+          interruptedPlayback: this.playbackActive,
+        })
         this.recordActivity()
         const latest = this.latestRevisions.get(event.utteranceId) ?? -1
         if (event.revision < latest) return
@@ -276,6 +326,12 @@ class CompanionRuntimeImpl implements CompanionRuntime {
         return
       }
       case 'speech.stopped': {
+        this.dependencies.diagnostics?.record({
+          type: 'speech.stopped',
+          utteranceId: event.utteranceId,
+          at: event.at,
+          segmentationMs: event.segmentationMs ?? DEFAULT_VOICE_CONFIG.minSilenceMs,
+        })
         const latest = this.latestRevisions.get(event.utteranceId) ?? -1
         if (event.revision < latest) return
         this.latestRevisions.set(event.utteranceId, event.revision)
@@ -284,6 +340,11 @@ class CompanionRuntimeImpl implements CompanionRuntime {
         return
       }
       case 'transcription.completed': {
+        this.dependencies.diagnostics?.record({
+          type: 'transcription.completed',
+          utteranceId: event.utteranceId,
+          at: event.at,
+        })
         const latest = this.latestRevisions.get(event.utteranceId) ?? -1
         if (event.revision < latest) return
         this.latestRevisions.set(event.utteranceId, event.revision)
@@ -296,6 +357,11 @@ class CompanionRuntimeImpl implements CompanionRuntime {
         this.recordActivity()
         this.phase = 'thinking'
         this.publish()
+        this.dependencies.diagnostics?.record({
+          type: 'turn.started',
+          utteranceId: event.utteranceId,
+          at: this.dependencies.now(),
+        })
         await this.submitTurn({
           origin: 'voice',
           prompt: text,
@@ -305,7 +371,19 @@ class CompanionRuntimeImpl implements CompanionRuntime {
         return
       }
       case 'pipeline.error':
+        this.dependencies.diagnostics?.record({
+          type: 'pipeline.failure',
+          at: event.at,
+          code: event.code,
+        })
         this.cancelProactiveSchedule()
+        if (!event.recoverable) {
+          await this.dependencies.voice.stop().catch(() => {})
+          this.voiceEnabled = false
+          this.activeUtteranceId = null
+          this.latestRevisions.clear()
+          this.playbackActive = false
+        }
         this.failure = {
           code: 'VOICE_PIPELINE_FAILED',
           message: event.message,
@@ -461,5 +539,33 @@ class CompanionRuntimeImpl implements CompanionRuntime {
       snapshot: this.snapshot(),
       conversationResult,
     }
+  }
+}
+
+function captureFailure(
+  reason:
+    | 'permission_denied'
+    | 'device_lost'
+    | 'audio_context_failed',
+): CompanionFailure {
+  switch (reason) {
+    case 'permission_denied':
+      return {
+        code: 'MIC_PERMISSION_DENIED',
+        message: '麦克风权限被拒绝，请允许访问后手动开启语音。',
+        recoverable: true,
+      }
+    case 'device_lost':
+      return {
+        code: 'MIC_DEVICE_LOST',
+        message: '麦克风设备已断开，请重新连接后手动开启语音。',
+        recoverable: true,
+      }
+    case 'audio_context_failed':
+      return {
+        code: 'AUDIO_CAPTURE_FAILED',
+        message: '音频采集无法继续，请检查系统音频设备后重试。',
+        recoverable: true,
+      }
   }
 }

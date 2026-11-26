@@ -28,13 +28,15 @@ export function getMascotWindow(): BrowserWindow | null {
 export function registerAllIpc(
   mainWindow: BrowserWindow,
   mascotWindow: BrowserWindow | null,
+  ensureMascot?: () => BrowserWindow | null,
 ): CompanionRuntime {
   windows.set({ main: mainWindow, mascot: mascotWindow })
   const runtime = registerChatIpc(windows)
-  registerStorageIpc(() => windows.getMain())
+  registerStorageIpc(() => windows.getMain(), () => windows.getMascot()?.close())
   registerWindowIpc({
     getMainWindow: () => windows.getMain(),
     getMascotWindow: () => windows.getMascot(),
+    ensureMascot,
   })
   return runtime
 }

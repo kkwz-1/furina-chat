@@ -11,6 +11,7 @@ import argparse
 import asyncio
 from collections import deque
 from dataclasses import dataclass, field
+from importlib.metadata import PackageNotFoundError, version
 import json
 import os
 import secrets
@@ -151,6 +152,7 @@ class VoiceSession:
                 "utteranceId": utterance.id,
                 "revision": utterance.revision,
                 "at": now_ms(),
+                "segmentationMs": self.args.min_silence_ms,
             }
         )
         self.reopenable = utterance
@@ -248,6 +250,84 @@ def resolve_device(device: str, compute_type: str) -> tuple[str, str]:
     return resolved, "int8_float16" if has_cuda else "int8"
 
 
+def package_version(distribution: str) -> str:
+    try:
+        return version(distribution)
+    except PackageNotFoundError:
+        return "unknown"
+
+
+def run_probe(args: argparse.Namespace) -> int:
+    if sys.version_info < (3, 9):
+        emit_stdout({"type": "probe.result", "ok": False, "stage": "python"})
+        return 1
+
+    try:
+        import numpy as np
+        from faster_whisper import WhisperModel
+        from silero_vad import load_silero_vad
+    except ImportError:
+        emit_stdout(
+            {"type": "probe.result", "ok": False, "stage": "dependencies"}
+        )
+        return 1
+
+    device, compute_type = resolve_device(args.device, args.compute_type)
+    if args.device == "cuda" and device != "cuda":
+        emit_stdout(
+            {"type": "probe.result", "ok": False, "stage": "accelerator"}
+        )
+        return 1
+
+    try:
+        model = WhisperModel(
+            args.model,
+            device=device,
+            compute_type=compute_type,
+            local_files_only=True,
+        )
+        # Iterating the generator forces CTranslate2 to execute on the selected
+        # accelerator instead of merely validating constructor arguments.
+        segments, _ = model.transcribe(
+            np.zeros(SAMPLE_RATE, dtype=np.float32),
+            language=None if args.language == "auto" else args.language,
+            beam_size=1,
+            condition_on_previous_text=False,
+            vad_filter=False,
+        )
+        list(segments)
+    except Exception:
+        emit_stdout(
+            {
+                "type": "probe.result",
+                "ok": False,
+                "stage": "accelerator" if device == "cuda" else "model",
+            }
+        )
+        return 1
+
+    try:
+        load_silero_vad(onnx=True)
+    except Exception:
+        emit_stdout(
+            {"type": "probe.result", "ok": False, "stage": "dependencies"}
+        )
+        return 1
+
+    emit_stdout(
+        {
+            "type": "probe.result",
+            "ok": True,
+            "pythonVersion": ".".join(map(str, sys.version_info[:3])),
+            "fasterWhisperVersion": package_version("faster-whisper"),
+            "sileroVadVersion": package_version("silero-vad"),
+            "device": device,
+            "computeType": compute_type,
+        }
+    )
+    return 0
+
+
 async def run(args: argparse.Namespace) -> None:
     try:
         from faster_whisper import WhisperModel
@@ -332,6 +412,7 @@ async def run(args: argparse.Namespace) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--probe", action="store_true")
     parser.add_argument("--model", required=True)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument(
@@ -348,7 +429,10 @@ def parse_args() -> argparse.Namespace:
 
 
 if __name__ == "__main__":
+    parsed_args = parse_args()
+    if parsed_args.probe:
+        raise SystemExit(run_probe(parsed_args))
     try:
-        asyncio.run(run(parse_args()))
+        asyncio.run(run(parsed_args))
     except KeyboardInterrupt:
         pass

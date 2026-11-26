@@ -4,6 +4,7 @@ import type {
 } from '../../shared/settings'
 import type {
   ConversationCommandResult,
+  AgentSessionSummary,
   ConversationSnapshot,
   ConversationUpdate,
 } from '../../shared/conversation'
@@ -13,6 +14,8 @@ import type {
   CompanionUpdate,
 } from '../../shared/companion'
 import type { AudioPacket } from '../../shared/audio'
+import type { VoiceHealthReport } from '../../shared/voice-environment'
+import type { VoiceDiagnosticsReport } from '../../shared/voice-diagnostics'
 
 type AudioResetPayload = { runId?: string }
 
@@ -26,7 +29,11 @@ declare global {
       switchSession: (
         sessionId: string,
       ) => Promise<ConversationCommandResult>
-      newSession: () => Promise<ConversationCommandResult>
+      newSession: (options?: { workspacePath?: string | null; mode?: 'agent' | 'companion' }) => Promise<ConversationCommandResult>
+      chooseWorkspace: () => Promise<string | null>
+      getModels: () => Promise<Array<{ provider: string; id: string; name: string }>>
+      importLegacy: (sessionId: string) => Promise<ConversationCommandResult>
+      authorizeTool: (requestId: string, allowed: boolean) => Promise<ConversationCommandResult>
       deleteSession: (
         sessionId: string,
       ) => Promise<ConversationCommandResult>
@@ -43,6 +50,9 @@ declare global {
       ) => () => void
       enableVoice: () => Promise<CompanionCommandResult>
       disableVoice: () => Promise<CompanionCommandResult>
+      reportVoiceCaptureFailure: (
+        reason: 'permission_denied' | 'device_lost' | 'audio_context_failed',
+      ) => Promise<CompanionCommandResult>
       setVoicePlaybackActive?: (
         active: boolean,
       ) => Promise<CompanionCommandResult>
@@ -53,15 +63,9 @@ declare global {
       getSettings: () => Promise<SettingsView>
       setSettings: (s: SettingsUpdate) => Promise<SettingsView>
       testConnection: (s: Record<string, unknown>, service: string) => Promise<{ ok: boolean; message: string }>
-      getHistoryList: () => Promise<
-        Array<{
-          id: string
-          title: string
-          messageCount: number
-          createdAt: number
-          updatedAt: number
-        }>
-      >
+      probeVoiceEnvironment: () => Promise<VoiceHealthReport>
+      getVoiceDiagnostics: () => Promise<VoiceDiagnosticsReport>
+      getHistoryList: () => Promise<AgentSessionSummary[]>
       onToken: (cb: (payload: unknown) => void) => () => void
       onToolStart: (cb: (name: string) => void) => () => void
       onToolDone: (cb: (name: string, result: string) => void) => () => void

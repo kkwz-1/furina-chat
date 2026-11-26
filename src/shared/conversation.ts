@@ -2,6 +2,18 @@ import type { Message, ToolCall } from './types'
 
 export const MAX_MESSAGE_LENGTH = 8_000
 
+export type SessionMode = 'agent' | 'companion'
+export interface AgentSessionSummary {
+  id: string
+  title: string
+  messageCount: number
+  createdAt: number
+  updatedAt: number
+  workspacePath?: string | null
+  mode?: SessionMode
+  legacy?: boolean
+}
+
 export type ConversationRunPhase =
   | 'generating'
   | 'tool'
@@ -13,11 +25,12 @@ export type ConversationCommand =
   | { type: 'send'; commandId: string; text: string }
   | { type: 'cancel'; commandId: string }
   | { type: 'switchSession'; commandId: string; sessionId: string }
-  | { type: 'newSession'; commandId: string }
+  | { type: 'newSession'; commandId: string; workspacePath?: string | null; mode?: SessionMode }
+  | { type: 'importLegacy'; commandId: string; sessionId: string }
   | { type: 'deleteSession'; commandId: string; sessionId: string }
   | { type: 'deleteMessage'; commandId: string; messageId: string }
   | {
-      type: 'authorizeWebpage'
+      type: 'authorizeWebpage' | 'authorizeTool'
       commandId: string
       requestId: string
       allowed: boolean
@@ -58,6 +71,20 @@ export interface ConversationSnapshot {
   run: ActiveConversationRun | null
   failure: PublicFailure | null
   webpageAuthorization: WebpageAuthorizationPrompt | null
+  toolAuthorization?: ToolAuthorizationPrompt | null
+  workspacePath?: string | null
+  mode?: SessionMode
+  legacy?: boolean
+  model?: string
+}
+
+export interface ToolAuthorizationPrompt {
+  requestId: string
+  runId: string
+  toolCallId: string
+  command: string
+  cwd: string
+  expiresAt: number
 }
 
 export interface ConversationUpdate {

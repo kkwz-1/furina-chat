@@ -3,11 +3,14 @@ import {
   BrowserWindow,
   Menu,
   nativeImage,
+  powerMonitor,
   screen,
   shell,
   Tray,
 } from 'electron'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+const __dirname = dirname(fileURLToPath(import.meta.url))
 import {
   getMainWindow,
   getMascotWindow,
@@ -16,20 +19,11 @@ import {
   setMascotWindow,
 } from './ipc'
 import { registerMascotIpc } from './ipc/mascot.ipc'
-import {
-  startGenieServer,
-  stopGenieServer,
-} from './ai/genie-tts'
-import {
-  startGptSovitsServer,
-  stopGptSovitsServer,
-} from './ai/gpt-sovits-tts'
 import { loadSettings } from './storage/settings'
 import { configureSingleInstance } from './windows/single-instance'
 import { isTrustedAudioMediaRequest } from './security/microphone'
 
 const isDev = !app.isPackaged
-const SHUTDOWN_TIMEOUT_MS = 2_000
 
 export type DesktopShutdownHook = () => void | Promise<void>
 
@@ -61,6 +55,7 @@ function showMainWindow(): void {
 
 function createMainWindow(): BrowserWindow {
   const main = new BrowserWindow({
+    show: !process.argv.includes('--smoke-test'),
     width: 1000,
     height: 680,
     minWidth: 800,
@@ -209,8 +204,10 @@ function createTray(): void {
       {
         label: '显示/隐藏桌宠',
         click: () => {
-          const mascot = getMascotWindow()
+          const existing = getMascotWindow()
+          const mascot = existing ?? ensureMascotWindow()
           if (!mascot) return
+          if (!existing) { mascot.show(); return }
           if (mascot.isVisible()) mascot.hide()
           else mascot.show()
         },
@@ -232,30 +229,29 @@ async function requestQuit(): Promise<void> {
   shutdownStarted = true
 
   try {
-    await Promise.race([
-      Promise.resolve().then(() => shutdownHook()),
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, SHUTDOWN_TIMEOUT_MS)
-      }),
-    ])
+    await shutdownHook()
   } catch (error) {
     console.warn('[Desktop] Shutdown hook failed:', error)
   }
 
-  stopGptSovitsServer(true)
-  stopGenieServer(true)
+  if (loadSettings().companionEnabled) {
+    const [gpt, genie] = await Promise.all([import('./ai/gpt-sovits-tts'), import('./ai/genie-tts')])
+    gpt.stopGptSovitsServer(true); genie.stopGenieServer(true)
+  }
   shutdownComplete = true
   app.quit()
 }
 
-function startOptionalTts(): void {
+async function startOptionalTts(): Promise<void> {
   const settings = loadSettings()
-  if (!settings.ttsEnabled) return
+  if (!settings.companionEnabled || !settings.ttsEnabled) return
 
   try {
     if (settings.ttsEngine === 'gpt-sovits') {
+      const { startGptSovitsServer } = await import('./ai/gpt-sovits-tts')
       startGptSovitsServer(settings)
     } else {
+      const { startGenieServer } = await import('./ai/genie-tts')
       startGenieServer(settings)
     }
   } catch (error) {
@@ -265,21 +261,24 @@ function startOptionalTts(): void {
 
 if (ownsSingleInstance) {
   void app.whenReady().then(() => {
-    const mascot = createMascotWindow()
+    const mascot = loadSettings().companionEnabled ? createMascotWindow() : null
     const main = createMainWindow()
     createTray()
 
     if (!ipcRegistered) {
-      const runtime = registerAllIpc(main, mascot)
+      const runtime = registerAllIpc(main, mascot, ensureMascotWindow)
       setDesktopShutdownHook(() => runtime.shutdown())
+      powerMonitor.on('resume', () => {
+        void runtime.execute({ type: 'recoverVoice' })
+      })
       registerMascotIpc(getMascotWindow)
       ipcRegistered = true
     }
 
-    startOptionalTts()
+    void startOptionalTts()
 
     app.on('activate', () => {
-      if (!getMascotWindow()) createMascotWindow()
+      if (loadSettings().companionEnabled && !getMascotWindow()) createMascotWindow()
       if (!getMainWindow()) createMainWindow()
       showMainWindow()
     })
@@ -302,3 +301,8 @@ app.on('will-quit', () => {
   setMainWindow(null)
   setMascotWindow(null)
 })
+
+function ensureMascotWindow(): BrowserWindow | null {
+  if (!loadSettings().companionEnabled) return null
+  return getMascotWindow() ?? createMascotWindow()
+}

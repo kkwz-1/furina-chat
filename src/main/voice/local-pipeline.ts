@@ -1,4 +1,5 @@
-import { app } from 'electron'
+import electron from 'electron'
+const { app } = electron
 import {
   type ChildProcessWithoutNullStreams,
   spawn,
@@ -15,23 +16,57 @@ import {
 } from './pipeline'
 
 const START_TIMEOUT_MS = 180_000
+const RESTART_DELAY_MS = 250
+
+export type LocalVoiceSessionEvent =
+  | VoicePipelineEvent
+  | {
+      type: 'session.disconnected'
+      code: 'VOICE_SIDECAR_EXITED' | 'VOICE_SIDECAR_SOCKET_ERROR'
+    }
+
+export interface LocalVoiceSession {
+  appendAudio(chunk: PcmChunk): void
+  cancel(utteranceId: string): void
+  close(): Promise<void>
+}
+
+export interface LocalVoicePipelineAdapter {
+  launch(
+    config: VoicePipelineConfig,
+    listener: (event: LocalVoiceSessionEvent) => void,
+  ): Promise<LocalVoiceSession>
+}
+
+type Schedule = (callback: () => void, delayMs: number) => unknown
+type CancelSchedule = (handle: unknown) => void
 
 export function createLocalVoicePipeline(
   now: () => number = Date.now,
+  adapter: LocalVoicePipelineAdapter = createSidecarAdapter(now),
+  schedule: Schedule = (callback, delayMs) =>
+    setTimeout(callback, delayMs),
+  cancelSchedule: CancelSchedule = (handle) =>
+    clearTimeout(handle as ReturnType<typeof setTimeout>),
 ): VoicePipeline {
-  return new LocalVoicePipeline(now)
+  return new LocalVoicePipeline(now, adapter, schedule, cancelSchedule)
 }
 
 class LocalVoicePipeline implements VoicePipeline {
-  private child: ChildProcessWithoutNullStreams | null = null
-  private socket: WebSocket | null = null
+  private session: LocalVoiceSession | null = null
   private listener: ((event: VoicePipelineEvent) => void) | null = null
+  private config: VoicePipelineConfig | null = null
+  private restartTimer: unknown = null
+  private restartUsed = false
   private stopping = false
-  private connectionUrl = ''
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
-  private reconnectAttempts = 0
+  private epoch = 0
 
-  constructor(private readonly now: () => number) {}
+  constructor(
+    private readonly now: () => number,
+    private readonly adapter: LocalVoicePipelineAdapter,
+    private readonly schedule: Schedule,
+    private readonly cancelSchedule: CancelSchedule,
+  ) {}
 
   async start(
     config: VoicePipelineConfig,
@@ -40,58 +75,11 @@ class LocalVoicePipeline implements VoicePipeline {
     await this.stop()
     validateConfig(config)
     this.stopping = false
+    this.config = { ...config }
     this.listener = listener
-    const token = randomBytes(24).toString('hex')
-    const scriptPath = app.isPackaged
-      ? join(process.resourcesPath, 'voice', 'voice_sidecar.py')
-      : join(process.cwd(), 'scripts', 'voice_sidecar.py')
-    const child = spawn(
-      config.pythonPath,
-      [
-        scriptPath,
-        '--model',
-        config.modelPath,
-        '--device',
-        config.device,
-        '--compute-type',
-        config.computeType,
-        '--language',
-        config.language,
-        '--min-silence-ms',
-        String(config.minSilenceMs),
-        '--min-speech-ms',
-        String(config.minSpeechMs),
-        '--max-speech-ms',
-        String(config.maxSpeechMs),
-        '--port',
-        '0',
-      ],
-      {
-        shell: false,
-        windowsHide: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: {
-          ...process.env,
-          FURINA_VOICE_TOKEN: token,
-          PYTHONUNBUFFERED: '1',
-        },
-      },
-    )
-    this.child = child
-    child.stderr.setEncoding('utf8')
-    child.stderr.on('data', (chunk: string) => {
-      const line = chunk.trim()
-      if (line) console.warn('[Voice sidecar]', line.slice(0, 500))
-    })
-
+    this.restartUsed = false
     try {
-      const port = await waitForReady(child, START_TIMEOUT_MS)
-      if (this.child !== child || this.stopping) {
-        throw new Error('Voice pipeline start was cancelled')
-      }
-      this.connectionUrl =
-        `ws://127.0.0.1:${port}/voice?token=${token}`
-      await this.connectSocket(child)
+      await this.launchCurrentSession()
     } catch (error) {
       await this.stop()
       throw error
@@ -100,135 +88,77 @@ class LocalVoicePipeline implements VoicePipeline {
 
   appendAudio(chunk: PcmChunk): void {
     if (!isPcmChunk(chunk)) return
-    const socket = this.socket
-    if (!socket || socket.readyState !== WebSocket.OPEN) return
-    socket.send(chunk.data)
+    this.session?.appendAudio(chunk)
   }
 
   cancel(utteranceId: string): void {
-    if (!utteranceId) return
-    this.sendControl({ type: 'cancel', utterance_id: utteranceId })
+    if (utteranceId) this.session?.cancel(utteranceId)
   }
 
-  stop(): Promise<void> {
+  async stop(): Promise<void> {
     this.stopping = true
-    const socket = this.socket
-    const child = this.child
-    this.socket = null
-    this.child = null
+    this.epoch += 1
+    if (this.restartTimer !== null) {
+      this.cancelSchedule(this.restartTimer)
+      this.restartTimer = null
+    }
+    const session = this.session
+    this.session = null
     this.listener = null
-    this.connectionUrl = ''
-    this.reconnectAttempts = 0
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = null
-    }
-
-    if (socket) {
-      if (socket.readyState === WebSocket.OPEN) {
-        try {
-          socket.send(JSON.stringify({ type: 'shutdown' }))
-        } catch {
-          // The socket may have closed between the readyState check and send.
-        }
-      }
-      try {
-        socket.close()
-      } catch {
-        // Already closed.
-      }
-    }
-    if (child && !child.killed) {
-      child.kill()
-    }
-    return Promise.resolve()
+    this.config = null
+    this.restartUsed = false
+    await session?.close().catch(() => {})
   }
 
-  private sendControl(value: Record<string, unknown>): void {
-    const socket = this.socket
-    if (!socket || socket.readyState !== WebSocket.OPEN) return
-    socket.send(JSON.stringify(value))
-  }
-
-  private async connectSocket(
-    child: ChildProcessWithoutNullStreams,
-  ): Promise<void> {
-    const socket = new WebSocket(this.connectionUrl)
-    socket.binaryType = 'arraybuffer'
-    try {
-      await waitForSocketOpen(socket)
-    } catch (error) {
-      try {
-        socket.close()
-      } catch {
-        // The failed connection may already be closed.
-      }
-      throw error
-    }
-    if (this.child !== child || this.stopping) {
-      socket.close()
-      throw new Error('Voice pipeline start was cancelled')
-    }
-    this.socket = socket
-    this.reconnectAttempts = 0
-    socket.addEventListener('message', (event) => {
-      if (typeof event.data !== 'string') return
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(event.data) as unknown
-      } catch {
-        return
-      }
-      const mapped = mapRealtimeVoiceEvent(parsed, this.now())
-      if (mapped) this.listener?.(mapped)
+  private async launchCurrentSession(): Promise<void> {
+    const config = this.config
+    if (!config || this.stopping) return
+    const epoch = ++this.epoch
+    const session = await this.adapter.launch(config, (event) => {
+      if (this.stopping || epoch !== this.epoch) return
+      this.handleSessionEvent(event)
     })
-    socket.addEventListener('close', () => {
-      if (this.stopping || this.socket !== socket) return
-      this.socket = null
-      this.emitFailure(
-        'VOICE_SIDECAR_DISCONNECTED',
-        '本地语音管线连接已断开，正在重连。',
-        true,
-      )
-      this.scheduleReconnect(child)
-    })
-    socket.addEventListener('error', () => {
-      if (this.stopping || this.socket !== socket) return
-      this.emitFailure(
-        'VOICE_SIDECAR_SOCKET_ERROR',
-        '本地语音管线连接失败。',
-        true,
-      )
-    })
-  }
-
-  private scheduleReconnect(
-    child: ChildProcessWithoutNullStreams,
-  ): void {
-    if (
-      this.stopping
-      || this.child !== child
-      || !this.connectionUrl
-      || this.reconnectTimer
-    ) {
+    if (this.stopping || epoch !== this.epoch) {
+      await session.close().catch(() => {})
       return
     }
-    if (this.reconnectAttempts >= 3) {
+    this.session = session
+  }
+
+  private handleSessionEvent(event: LocalVoiceSessionEvent): void {
+    if (event.type !== 'session.disconnected') {
+      this.listener?.(event)
+      return
+    }
+
+    if (this.restartUsed) {
       this.emitFailure(
-        'VOICE_SIDECAR_RECONNECT_FAILED',
-        '本地语音管线重连失败，请关闭后重新开启语音模式。',
+        'VOICE_SIDECAR_RESTART_FAILED',
+        '本地语音管线恢复失败，请手动重新开启语音模式。',
         false,
       )
       return
     }
-    this.reconnectAttempts += 1
-    const delay = 250 * (2 ** (this.reconnectAttempts - 1))
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null
-      void this.connectSocket(child).catch(() => {
-        this.scheduleReconnect(child)
+
+    this.restartUsed = true
+    this.emitFailure(
+      event.code,
+      '本地语音管线已断开，正在尝试恢复。',
+      true,
+    )
+    const previous = this.session
+    this.session = null
+    this.restartTimer = this.schedule(() => {
+      this.restartTimer = null
+      void previous?.close().catch(() => {})
+      void this.launchCurrentSession().catch(() => {
+        this.emitFailure(
+          'VOICE_SIDECAR_RESTART_FAILED',
+          '本地语音管线恢复失败，请手动重新开启语音模式。',
+          false,
+        )
       })
-    }, delay)
+    }, RESTART_DELAY_MS)
   }
 
   private emitFailure(
@@ -245,6 +175,131 @@ class LocalVoicePipeline implements VoicePipeline {
       message,
       recoverable,
     })
+  }
+}
+
+function createSidecarAdapter(
+  now: () => number,
+): LocalVoicePipelineAdapter {
+  return {
+    launch: (config, listener) =>
+      launchSidecarSession(now, config, listener),
+  }
+}
+
+async function launchSidecarSession(
+  now: () => number,
+  config: VoicePipelineConfig,
+  listener: (event: LocalVoiceSessionEvent) => void,
+): Promise<LocalVoiceSession> {
+  const token = randomBytes(24).toString('hex')
+  const scriptPath = app.isPackaged
+    ? join(process.resourcesPath, 'voice', 'voice_sidecar.py')
+    : join(process.cwd(), 'scripts', 'voice_sidecar.py')
+  const child = spawn(
+    config.pythonPath,
+    [
+      scriptPath,
+      '--model',
+      config.modelPath,
+      '--device',
+      config.device,
+      '--compute-type',
+      config.computeType,
+      '--language',
+      config.language,
+      '--min-silence-ms',
+      String(config.minSilenceMs),
+      '--min-speech-ms',
+      String(config.minSpeechMs),
+      '--max-speech-ms',
+      String(config.maxSpeechMs),
+      '--port',
+      '0',
+    ],
+    {
+      shell: false,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        FURINA_VOICE_TOKEN: token,
+        PYTHONUNBUFFERED: '1',
+      },
+    },
+  )
+  child.stderr.setEncoding('utf8')
+  child.stderr.on('data', (chunk: string) => {
+    const line = chunk.trim()
+    if (line) console.warn('[Voice sidecar]', line.slice(0, 500))
+  })
+
+  let socket: WebSocket | null = null
+  let closed = false
+  let disconnected = false
+  const disconnect = (
+    code: 'VOICE_SIDECAR_EXITED' | 'VOICE_SIDECAR_SOCKET_ERROR',
+  ) => {
+    if (closed || disconnected) return
+    disconnected = true
+    listener({ type: 'session.disconnected', code })
+  }
+
+  try {
+    const port = await waitForReady(child, START_TIMEOUT_MS)
+    const connectionUrl =
+      `ws://127.0.0.1:${port}/voice?token=${token}`
+    socket = new WebSocket(connectionUrl)
+    socket.binaryType = 'arraybuffer'
+    socket.addEventListener('message', (event) => {
+      if (typeof event.data !== 'string') return
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(event.data) as unknown
+      } catch {
+        return
+      }
+      const mapped = mapRealtimeVoiceEvent(parsed, now())
+      if (mapped) listener(mapped)
+    })
+    await waitForSocketOpen(socket)
+    child.once('exit', () => disconnect('VOICE_SIDECAR_EXITED'))
+    socket.addEventListener('close', () =>
+      disconnect('VOICE_SIDECAR_EXITED'))
+    socket.addEventListener('error', () =>
+      disconnect('VOICE_SIDECAR_SOCKET_ERROR'))
+  } catch (error) {
+    closed = true
+    closeSocket(socket)
+    if (!child.killed) child.kill()
+    throw error
+  }
+
+  return {
+    appendAudio(chunk) {
+      if (socket?.readyState === WebSocket.OPEN) socket.send(chunk.data)
+    },
+    cancel(utteranceId) {
+      if (socket?.readyState !== WebSocket.OPEN) return
+      socket.send(JSON.stringify({
+        type: 'cancel',
+        utterance_id: utteranceId,
+      }))
+    },
+    close() {
+      if (closed) return Promise.resolve()
+      closed = true
+      if (socket?.readyState === WebSocket.OPEN) {
+        try {
+          socket.send(JSON.stringify({ type: 'shutdown' }))
+        } catch {
+          // The socket may close between readyState and send.
+        }
+      }
+      closeSocket(socket)
+      if (!child.killed) child.kill()
+      return Promise.resolve()
+    },
   }
 }
 
@@ -305,7 +360,9 @@ async function waitForReady(
     }
     const onExit = (code: number | null) => {
       cleanup()
-      reject(new Error(`Voice sidecar exited before ready (${code ?? 'signal'})`))
+      reject(new Error(
+        `Voice sidecar exited before ready (${code ?? 'signal'})`,
+      ))
     }
     const cleanup = () => {
       clearTimeout(timer)
@@ -341,4 +398,13 @@ async function waitForSocketOpen(socket: WebSocket): Promise<void> {
     socket.addEventListener('open', onOpen, { once: true })
     socket.addEventListener('error', onError, { once: true })
   })
+}
+
+function closeSocket(socket: WebSocket | null): void {
+  if (!socket) return
+  try {
+    socket.close()
+  } catch {
+    // Already closed.
+  }
 }

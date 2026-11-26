@@ -1,5 +1,6 @@
 import {
   ipcMain,
+  dialog,
   type BrowserWindow,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
@@ -17,30 +18,31 @@ import {
 import {
   createProductionConversationRuntime,
 } from '../conversation/production'
-import type { ConversationRuntime } from '../conversation/runtime'
-import {
-  createCompanionRuntime,
-  type CompanionRuntime,
-} from '../companion/runtime'
-import { createLocalVoicePipeline } from '../voice/local-pipeline'
+import type { DesktopConversationRuntime } from '../conversation/runtime'
+import { resolveWorkspaceRoot } from '../agent/workspace'
+import { createModelCatalog } from '../agent/models'
+import type { CompanionRuntime } from '../companion/runtime'
+import type { VoicePipeline } from '../voice/pipeline'
 import { isPcmChunk } from '../voice/pipeline'
 import { loadSettings } from '../storage/settings'
-import { prewarmConfiguredSpeech } from '../voice/speech-output'
 import type { WindowRegistry } from '../windows/registry'
 import { isValidSessionId } from '../storage/history'
 import { isTrustedMainFrameSender } from './trust'
 import {
   getMascotTerminalOutcome,
 } from '../windows/mascot-terminal'
+import type { VoiceSessionDiagnostics } from '../voice/diagnostics'
+let diagnostics: VoiceSessionDiagnostics | undefined
 
-let conversationRuntime: ConversationRuntime | null = null
+let conversationRuntime: DesktopConversationRuntime | null = null
 let companionRuntime: CompanionRuntime | null = null
+let controller: CompanionRuntime | null = null
 let audioPort: MessagePortMain | null = null
 
 export function registerChatIpc(
   windows: WindowRegistry<BrowserWindow>,
 ): CompanionRuntime {
-  if (companionRuntime) return companionRuntime
+  if (controller) return controller
 
   let mascotRunId: string | null = null
   let mascotAssistantMessageId: string | null = null
@@ -74,6 +76,10 @@ export function registerChatIpc(
       })
     },
     audio: (payload) => {
+      diagnostics?.record({
+        type: 'audio.first',
+        at: Date.now(),
+      })
       sendToWindow(windows.getMain(), IPC_CHANNELS.CHAT_AUDIO, payload)
       sendToWindow(windows.getMascot(), IPC_CHANNELS.CHAT_AUDIO, payload)
     },
@@ -102,25 +108,61 @@ export function registerChatIpc(
       )
     },
   })
-  const voicePipeline = createLocalVoicePipeline()
-  companionRuntime = createCompanionRuntime({
-    conversation: conversationRuntime,
-    voice: voicePipeline,
-    settingsSnapshot: loadSettings,
-    createId: createRuntimeId,
-    now: Date.now,
+  let voicePipeline: VoicePipeline | null = null
+  const offSnapshot = { revision: 0, phase: 'off' as const, voiceEnabled: false, activeUtteranceId: null, lastTranscript: '', failure: null }
+  const ensureCompanion = async () => {
+    if (companionRuntime) return companionRuntime
+    const [{ createCompanionRuntime }, { createLocalVoicePipeline }, { resolveConfiguredVoiceSettings }, { getVoiceSessionDiagnostics }] = await Promise.all([
+      import('../companion/runtime'), import('../voice/local-pipeline'), import('../voice/production-environment'), import('../voice/production-diagnostics'),
+    ])
+    diagnostics = getVoiceSessionDiagnostics()
+    voicePipeline = createLocalVoicePipeline()
+    companionRuntime = createCompanionRuntime({
+      conversation: conversationRuntime!, voice: voicePipeline,
+      settingsSnapshot: () => resolveConfiguredVoiceSettings(loadSettings()),
+      createId: createRuntimeId, now: Date.now, diagnostics: getVoiceSessionDiagnostics(),
+    })
+    companionRuntime.subscribe(update => {
+      sendToWindow(windows.getMain(), IPC_CHANNELS.COMPANION_UPDATE, update)
+      sendToWindow(windows.getMascot(), IPC_CHANNELS.COMPANION_UPDATE, update)
+    })
+    return companionRuntime
+  }
+  controller = {
+    async execute(command) {
+      if (command.type === 'submitText') {
+        if (companionRuntime?.snapshot().voiceEnabled) return companionRuntime.execute(command)
+        const conversationResult = await conversationRuntime!.execute({ type: 'send', commandId: createRuntimeId('text'), text: command.text })
+        return { ok: conversationResult.ok, snapshot: controller!.snapshot(), conversationResult }
+      }
+      if (command.type === 'enableVoice') {
+        if (!loadSettings().companionEnabled || conversationRuntime!.snapshot().mode !== 'companion' || conversationRuntime!.snapshot().legacy) {
+          return { ok: false, snapshot: controller!.snapshot() }
+        }
+        const companion = await ensureCompanion()
+        const { prewarmConfiguredSpeech } = await import('../voice/speech-output')
+        void prewarmConfiguredSpeech(loadSettings()).catch(() => console.warn('[TTS] Prewarm unavailable'))
+        return companion.execute(command)
+      }
+      return companionRuntime ? companionRuntime.execute(command) : { ok: true, snapshot: offSnapshot }
+    },
+    snapshot: () => companionRuntime?.snapshot() ?? offSnapshot,
+    subscribe: listener => companionRuntime?.subscribe(listener) ?? (() => {}),
+    async shutdown() { audioPort?.close(); if (companionRuntime) await companionRuntime.shutdown(); else await conversationRuntime!.shutdown() },
+  }
+  const selectedWorkspaces = new Set<string>()
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_CHOOSE, async event => {
+    assertTrustedMainRenderer(event, windows)
+    const choice = await dialog.showOpenDialog(windows.getMain()!, { title: '选择此任务的工作区', properties: ['openDirectory'] })
+    if (choice.canceled || !choice.filePaths[0]) return null
+    const path = await resolveWorkspaceRoot(choice.filePaths[0])
+    selectedWorkspaces.add(path)
+    return path
   })
-  companionRuntime.subscribe((update) => {
-    sendToWindow(
-      windows.getMain(),
-      IPC_CHANNELS.COMPANION_UPDATE,
-      update,
-    )
-    sendToWindow(
-      windows.getMascot(),
-      IPC_CHANNELS.COMPANION_UPDATE,
-      update,
-    )
+  ipcMain.handle(IPC_CHANNELS.MODELS_LIST, async event => {
+    assertTrustedMainRenderer(event, windows)
+    const catalog = await createModelCatalog()
+    return catalog.getModels().filter(model => ['openai', 'anthropic', 'google'].includes(model.provider)).map(model => ({ provider: model.provider, id: model.id, name: model.name }))
   })
 
   ipcMain.handle(
@@ -129,7 +171,7 @@ export function registerChatIpc(
       assertTrustedMainRenderer(event, windows)
       const command = parseConversationCommand(input)
       if (command.type === 'send') {
-        const result = await companionRuntime!.execute({
+        const result = await controller!.execute({
           type: 'submitText',
           text: command.text,
         })
@@ -138,6 +180,8 @@ export function registerChatIpc(
         }
         return result.conversationResult
       }
+      if (command.type === 'newSession' && command.workspacePath && !selectedWorkspaces.has(command.workspacePath)) throw new Error('WORKSPACE_NOT_SELECTED')
+      if (['newSession', 'switchSession', 'importLegacy'].includes(command.type)) await disableOptionalCompanion()
       return conversationRuntime!.execute(command)
     },
   )
@@ -150,19 +194,12 @@ export function registerChatIpc(
     async (event, input: unknown) => {
       assertTrustedMainRenderer(event, windows)
       const command = parseCompanionCommand(input)
-      if (command.type === 'enableVoice') {
-        void prewarmConfiguredSpeech(loadSettings()).catch(() => {
-          console.warn(
-            '[TTS] Voice-mode prewarm failed; text replies remain available',
-          )
-        })
-      }
-      return companionRuntime!.execute(command)
+      return controller!.execute(command)
     },
   )
   ipcMain.handle(IPC_CHANNELS.COMPANION_SNAPSHOT, (event) => {
     assertTrustedMainRenderer(event, windows)
-    return companionRuntime!.snapshot()
+    return controller!.snapshot()
   })
   ipcMain.on(
     IPC_CHANNELS.VOICE_AUDIO_PORT,
@@ -173,7 +210,7 @@ export function registerChatIpc(
       const port = event.ports[0]
       audioPort = port
       port.on('message', ({ data }) => {
-        if (isPcmChunk(data)) voicePipeline.appendAudio(data)
+        if (companionRuntime?.snapshot().voiceEnabled && isPcmChunk(data)) voicePipeline?.appendAudio(data)
       })
       port.on('close', () => {
         if (audioPort === port) audioPort = null
@@ -182,10 +219,10 @@ export function registerChatIpc(
     },
   )
 
-  return companionRuntime
+  return controller
 }
 
-export function getConversationRuntime(): ConversationRuntime {
+export function getConversationRuntime(): DesktopConversationRuntime {
   if (!conversationRuntime) {
     throw new Error('Conversation runtime is not initialized')
   }
@@ -209,14 +246,17 @@ function parseConversationCommand(input: unknown): ConversationCommand {
     }
     case 'cancel':
       return { type: 'cancel', commandId }
+    case 'importLegacy':
     case 'switchSession':
       return {
-        type: 'switchSession',
+        type: input.type,
         commandId,
         sessionId: parseHistorySessionId(input.sessionId),
       }
     case 'newSession':
-      return { type: 'newSession', commandId }
+      if (input.workspacePath != null && (typeof input.workspacePath !== 'string' || input.workspacePath.length > 4096)) throw new Error('INVALID_WORKSPACE')
+      if (input.mode !== undefined && input.mode !== 'agent' && input.mode !== 'companion') throw new Error('INVALID_MODE')
+      return { type: 'newSession', commandId, workspacePath: input.workspacePath, mode: input.mode }
     case 'deleteSession':
       return {
         type: 'deleteSession',
@@ -229,12 +269,13 @@ function parseConversationCommand(input: unknown): ConversationCommand {
         commandId,
         messageId: parseIdentifier(input.messageId, 'messageId'),
       }
+    case 'authorizeTool':
     case 'authorizeWebpage':
       if (typeof input.allowed !== 'boolean') {
         throw new Error('INVALID_CONVERSATION_COMMAND')
       }
       return {
-        type: 'authorizeWebpage',
+        type: input.type,
         commandId,
         requestId: parseIdentifier(input.requestId, 'requestId'),
         allowed: input.allowed,
@@ -254,6 +295,16 @@ function parseCompanionCommand(input: unknown): CompanionCommand {
     && typeof input.active === 'boolean'
   ) {
     return { type: 'setPlaybackActive', active: input.active }
+  }
+  if (
+    input.type === 'captureFailed'
+    && (
+      input.reason === 'permission_denied'
+      || input.reason === 'device_lost'
+      || input.reason === 'audio_context_failed'
+    )
+  ) {
+    return { type: 'captureFailed', reason: input.reason }
   }
   if (
     input.type === 'submitText'
@@ -280,7 +331,7 @@ function parseIdentifier(value: unknown, _name: string): string {
 
 function parseHistorySessionId(value: unknown): string {
   const sessionId = parseIdentifier(value, 'sessionId')
-  if (!isValidSessionId(sessionId)) {
+  if (!isValidSessionId(sessionId) && !/^[a-f0-9-]{36}$/i.test(sessionId)) {
     throw new Error('INVALID_CONVERSATION_COMMAND')
   }
   return sessionId
@@ -390,4 +441,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function createRuntimeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+}
+
+export async function disableOptionalCompanion(): Promise<void> {
+  if (companionRuntime?.snapshot().voiceEnabled) await companionRuntime.execute({ type: 'disableVoice' })
 }
