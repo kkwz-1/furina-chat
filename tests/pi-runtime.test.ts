@@ -254,7 +254,7 @@ void test('runtime syncs disambiguated assistantMessageId, avoids tts phase, and
     await until(runtime, state => !state.run)
 
     assert.equal(finishedText, '半截回复')
-    assert.equal(observedSnapshots.some(snap => snap.run?.phase === 'tts'), false)
+    assert.equal(observedSnapshots.some(snap => snap.run && !['generating', 'tool', 'authorizing', 'cancelling'].includes(snap.run.phase)), false)
     const synced = observedSnapshots.find(snap => snap.run?.assistantMessageId === `msg_assistant_${fixedTs}_2`)
     assert.ok(synced, 'expected run.assistantMessageId to match disambiguated projected message ID')
     const streamingMsg = synced.messages.find(msg => msg.id === `msg_assistant_${fixedTs}_2`)

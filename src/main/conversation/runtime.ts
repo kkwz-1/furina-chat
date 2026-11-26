@@ -56,7 +56,6 @@ export interface ConversationRuntimeDependencies {
   legacy?: { list(): AgentSessionSummary[]; load(id: string): SessionDocument | null }
   createSession?(options: DesktopSessionOptions): Promise<AgentSession>
   prepareCompanion?(context: CompanionTurnContext): Promise<CompanionTurnHooks>
-  onAudioReset?(runId: string): void
   authorizationTimeoutMs?: number
 }
 export class ConversationCancelledError extends Error {
@@ -104,13 +103,13 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
   }
   const listeners = new Set<(update: ConversationUpdate) => void>()
   const snapshot = () => structuredClone(state)
-  const publish = (terminal = false, runId: string | null = run?.id ?? null, audioReset = false) => {
+  const publish = (terminal = false, runId: string | null = run?.id ?? null) => {
     state.revision++
     const current = snapshot()
     const update: ConversationUpdate = {
       revision: current.revision, runId, sessionId: current.sessionId,
       phase: current.run?.phase ?? 'idle', snapshot: current,
-      messageUpserts: current.messages, terminal, audioReset,
+      messageUpserts: current.messages, terminal,
     }
     for (const listener of listeners) listener(update)
   }
@@ -137,8 +136,7 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
     current.controller.abort(new ConversationCancelledError())
     approval?.settle(false)
     current.hooks?.reset?.()
-    deps.onAudioReset?.(current.id)
-    publish(false, current.id, true)
+    publish(false, current.id)
     await current.session?.abort()
     await current.task
   }
@@ -264,7 +262,7 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
         run = undefined
         state.run = null
         project()
-        publish(true, current.id, current.controller.signal.aborted)
+        publish(true, current.id)
       }
     })()
     return result()
@@ -273,7 +271,6 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
     await ready
     if (closed) return result(false)
     if (command.type === 'send') return begin({ origin: 'text', prompt: command.text, visibleUserText: command.text })
-    if (command.type === 'deleteMessage') return fail('INVALID_COMMAND', 'Pi 会话不支持删除单条消息。')
     await cancel()
     try {
       if (command.type === 'newSession') {

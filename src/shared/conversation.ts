@@ -1,4 +1,4 @@
-import type { Message, ToolCall } from './types'
+import type { Message } from './types'
 
 export const MAX_MESSAGE_LENGTH = 8_000
 
@@ -18,7 +18,6 @@ export type ConversationRunPhase =
   | 'generating'
   | 'tool'
   | 'authorizing'
-  | 'tts'
   | 'cancelling'
 
 export type ConversationCommand =
@@ -28,7 +27,6 @@ export type ConversationCommand =
   | { type: 'newSession'; commandId: string; workspacePath?: string | null; mode?: SessionMode }
   | { type: 'importLegacy'; commandId: string; sessionId: string }
   | { type: 'deleteSession'; commandId: string; sessionId: string }
-  | { type: 'deleteMessage'; commandId: string; messageId: string }
   | {
       type: 'authorizeWebpage' | 'authorizeTool'
       commandId: string
@@ -95,19 +93,10 @@ export interface ConversationUpdate {
   snapshot: ConversationSnapshot
   messageUpserts: Message[]
   terminal: boolean
-  audioReset?: boolean
 }
 
 export interface ConversationCommandResult {
   ok: boolean
   snapshot: ConversationSnapshot
   failure?: PublicFailure
-}
-
-export interface RuntimeToolUpdate {
-  id: string
-  name: string
-  arguments?: Record<string, string>
-  result?: string
-  status: ToolCall['status']
 }
