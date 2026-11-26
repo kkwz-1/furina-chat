@@ -16,23 +16,41 @@ let cachedClient: OpenAI | null = null
 let cachedKey = ''
 let cachedURL = ''
 
+export function resolveEmbeddingConfig(
+  settings: Pick<
+    AppSettings,
+    'provider' | 'apiKey' | 'baseURL' | 'openaiApiKey' | 'embeddingApiKey' | 'embeddingBaseURL'
+  >,
+): { apiKey: string; baseURL: string } | null {
+  let apiKey = (settings.embeddingApiKey ?? '').trim()
+  let baseURL = (settings.embeddingBaseURL ?? '').trim()
+  if (settings.provider === 'openai') {
+    apiKey ||= (settings.openaiApiKey ?? '').trim()
+    baseURL ||= 'https://api.openai.com/v1'
+  } else if (settings.provider === 'custom') {
+    apiKey ||= (settings.apiKey ?? '').trim()
+    baseURL ||= (settings.baseURL ?? '').trim()
+  }
+  if (!apiKey || !baseURL) return null
+  return { apiKey, baseURL }
+}
+
 export function getEmbeddingClient(
   settings: AppSettings = loadSettings(),
 ): OpenAI | null {
   if (!settings.embeddingEnabled) return null
 
-  const key = settings.embeddingApiKey || settings.apiKey
-  const url = settings.embeddingBaseURL || settings.baseURL
-  if (!key) return null
+  const resolved = resolveEmbeddingConfig(settings)
+  if (!resolved) return null
 
-  if (key !== cachedKey || url !== cachedURL || !cachedClient) {
+  if (resolved.apiKey !== cachedKey || resolved.baseURL !== cachedURL || !cachedClient) {
     cachedClient = new OpenAI({
-      apiKey: key,
-      baseURL: url,
+      apiKey: resolved.apiKey,
+      baseURL: resolved.baseURL,
       timeout: 30000,
     })
-    cachedKey = key
-    cachedURL = url
+    cachedKey = resolved.apiKey
+    cachedURL = resolved.baseURL
   }
   return cachedClient
 }
