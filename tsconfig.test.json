@@ -11,13 +11,10 @@
   "include": [
     "src/shared/**/*.ts",
     "src/main/conversation/**/*.ts",
-    "src/main/companion/**/*.ts",
     "src/main/character/**/*.ts",
-    "src/main/voice/**/*.ts",
     "src/main/windows/**/*.ts",
     "src/main/security/**/*.ts",
     "src/main/memory/**/*.ts",
-    "src/renderer/hooks/audioRunQueue.ts",
     "src/renderer/store/conversationReducer.ts",
     "tests/**/*.ts"
   ],

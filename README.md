@@ -1,6 +1,6 @@
 # Furina 1.2.0
 
-Furina 是面向 Windows 10/11 x64 的简约桌面 Agent，以 Pi SDK 为底。主窗口只保留任务列表和对话；角色、Live2D、记忆与语音作为可选陪伴模式，默认关闭。关闭主窗口后程序驻留托盘。
+Furina 是面向 Windows 10/11 x64 的简约桌面 Agent，以 Pi SDK 为底。主窗口保留任务列表和对话；角色、Live2D 桌宠与长期记忆作为可选陪伴模式，默认关闭。关闭主窗口后程序驻留托盘。
 
 ## Pi 版本改造
 
@@ -11,7 +11,7 @@ Furina 是面向 Windows 10/11 x64 的简约桌面 Agent，以 Pi SDK 为底。�
 - 工具活动折叠展示参数、输出、diff、退出码；切换会话会取消旧运行，过期确认不能执行工具。
 - 保留 Tavily 搜索、受限网页读取和单次确认后的浏览器打开。
 - 旧 JSON 历史只读；“导入并继续”仅复制已完成的用户/助手文本到新 Pi 会话。
-- 可选陪伴模式保留本地语音、环境探测、sidecar 单次恢复、延迟诊断、长期记忆和 TTS。主动问候不开放任何工具。
+- 可选陪伴模式提供角色人设、Live2D 桌宠与长期记忆（本地 Python TTS/STT sidecar 已按 ADR 0007 退役）。
 
 ## 环境
 
@@ -40,8 +40,8 @@ npm run package
 
 1. 打开“设置”，选择供应商、模型和 API Key；自定义供应商额外填写 API 地址。
 2. 需要搜索时另行填写 Tavily API Key。
-3. 新建任务并按需选择工作区。需要角色和语音时，在设置中启用陪伴模式，然后新建陪伴会话。
-4. 关闭主窗口只会隐藏到托盘；请用托盘“退出”完整结束程序和 TTS 子进程。
+3. 新建任务并按需选择工作区。需要角色、记忆和桌宠时，在设置中启用陪伴模式，然后新建陪伴会话。
+4. 关闭主窗口只会隐藏到托盘；请用托盘“退出”完整结束程序。
 
 模型与 Embedding `baseURL` 可显式配置为 localhost；网页抓取工具不会因此放宽 SSRF 限制。网页抓取坚持 HTML-only 策略，仅接受 `text/html`，包括 `application/xhtml+xml` 在内的其他媒体类型会被拒绝。
 
@@ -57,25 +57,11 @@ npm run package
 
 详见 [迁移与隐私说明](docs/PRIVACY_AND_MIGRATION.md)。
 
-## 实时语音
-
-语音仅在已启用的陪伴会话中可用，每次应用启动保持关闭。启用后，renderer
-通过 AudioWorklet 持续产生 16 kHz PCM，主进程将其转发给本地
-Silero VAD + faster-whisper sidecar；开口会立即打断旧回复。Python
-和 Whisper 模型需要外置配置，详见 [本地实时语音指南](docs/VOICE.md)。
-本地语音不可用时，文字聊天仍可继续，且不会自动切换到云端 STT。
-推荐先安装 Python 3.11，再运行 `scripts/setup-voice.ps1`；应用会自动发现
-生成的运行时清单，也允许手工设置覆盖。
-
-## TTS
-
-安装包只额外携带参考音频和 TTS 配置指南，不携带 Python 环境、ONNX 模型、GPT/SoVITS 权重或自动下载器。使用者需要自行准备外置运行环境和模型；配置方式见 [TTS 配置指南](docs/TTS.md)，打包后也可在应用 `resources/docs/TTS.md` 找到同一份指南。
-
 ## 发布说明
 
 本项目生成的 Windows 包未进行公开代码签名，Windows SmartScreen 可能显示未知发布者提示。请仅从可信渠道分发并核对 `SHA256SUMS.txt`。
 
-当前头像、Live2D、参考音频及声音权重按私人、非商业、小范围分发假设保留；公开发布前必须重新确认授权。详见 [第三方与素材声明](THIRD_PARTY_NOTICES.md)。
+当前头像与 Live2D 模型按私人、非商业、小范围分发假设保留；公开发布前必须重新确认授权。详见 [第三方与素材声明](THIRD_PARTY_NOTICES.md)。
 
 ## 架构
 

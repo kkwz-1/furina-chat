@@ -1,8 +1,6 @@
 import React, { useEffect, useRef, useCallback } from 'react'
 import Live2DAvatar from '../components/avatar/Live2DAvatar'
 import { useMascotState } from './hooks/useMascotState'
-import { useTTS } from '../hooks/useTTS'
-import type { Expression } from '../../shared/types'
 
 const DRAG_THRESHOLD = 6
 const RESIZE_THROTTLE_MS = 50
@@ -12,10 +10,6 @@ const LEAVE_RESTORE_DELAY_MS = 180
 
 const App: React.FC = () => {
   const { expression, isStreaming } = useMascotState()
-  const { isPlaying, analyserNode } = useTTS()
-
-  // TTS 播放时覆写表情为 talking
-  const effectiveExpression: Expression = isPlaying ? 'talking' : expression
 
   const resizeModeRef = useRef(false)
   const isInteractiveRef = useRef(false)
@@ -216,9 +210,8 @@ const App: React.FC = () => {
   return (
     <div style={{ position: 'fixed', inset: 0, overflow: 'hidden', background: 'transparent' }}>
       <Live2DAvatar
-        expression={effectiveExpression}
+        expression={expression}
         isStreaming={isStreaming}
-        audioAnalyser={analyserNode}
         trackMouse
       />
     </div>

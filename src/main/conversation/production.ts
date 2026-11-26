@@ -1,7 +1,6 @@
 import electron from 'electron'
 import { join } from 'node:path'
 import type { ConversationUpdate } from '../../shared/conversation'
-import type { AudioPacket } from '../../shared/audio'
 import { createConversationRuntime, type DesktopConversationRuntime } from './runtime'
 import { listSessions, loadSession } from '../storage/history'
 import { loadResolvedSettings } from '../storage/settings'
@@ -11,9 +10,6 @@ import { APP_DATA_DIR } from '../../shared/constants'
 
 export interface ConversationRuntimeOutput {
   update(update: ConversationUpdate): void
-  audio(payload: AudioPacket): void
-  audioDone(payload: { runId: string }): void
-  audioReset(payload: { runId: string }): void
 }
 
 export function createProductionConversationRuntime(output: ConversationRuntimeOutput): DesktopConversationRuntime {
@@ -28,9 +24,8 @@ export function createProductionConversationRuntime(output: ConversationRuntimeO
     }),
     prepareCompanion: async context => {
       const { prepareCompanionTurn } = await import('./companion')
-      return prepareCompanionTurn(context, output)
+      return prepareCompanionTurn(context)
     },
-    onAudioReset: runId => output.audioReset({ runId }),
   })
   runtime.subscribe(update => output.update(update))
   return runtime

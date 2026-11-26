@@ -20,6 +20,7 @@ import { DEFAULT_SETTINGS } from '../src/shared/types'
 void test('character manifest binds identity, voice and avatar assets', () => {
   assert.equal(FURINA_MANIFEST.id, 'furina')
   assert.equal(FURINA_MANIFEST.voice.characterName, 'furina')
+  assert.equal('referenceAudioPath' in FURINA_MANIFEST.voice, false)
   assert.match(FURINA_MANIFEST.live2d.modelPath, /芙宁娜/)
   assert.equal(FURINA_MANIFEST.expressions.listening, 'idle')
 })

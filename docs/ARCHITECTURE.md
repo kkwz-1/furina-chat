@@ -12,7 +12,7 @@ flowchart LR
   STORE -->|消息投影| HOST
   PI -->|流式事件| HOST
   HOST -->|revision 快照| UI
-  HOST -.陪伴模式.-> COMPANION[角色 / 记忆 / 本地语音]
+  HOST -.陪伴模式.-> COMPANION[角色 / 记忆 / Live2D 桌宠]
 ```
 
 ## 会话与运行
@@ -42,15 +42,15 @@ Pi 原生消息投影为显示快照，思考内容和 provider 原始错误不�
 
 ## 陪伴模式与迁移
 
-陪伴模式默认关闭，角色、记忆、TTS 与语音 pipeline 仅在使用时加载。模式写入会话元数据，Agent 会话不会注入角色或记忆。语音只允许在已启用的陪伴会话开启，切换会话会停止语音。主动问候的 Pi 会话禁用所有工具。
+陪伴模式默认关闭，角色与记忆仅在陪伴会话使用时加载。模式写入会话元数据，Agent 会话不会注入角色或记忆。本地 Python TTS/STT sidecar 已按 ADR 0007 退役；桌宠窗口仅反映会话状态与表情动画。
 
-陪伴文本、角色状态提取和记忆提取都使用 Pi；OpenAI SDK 仅保留独立的向量嵌入能力。现有本地语音环境、诊断和 TTS 模型外置机制保留。
+陪伴文本、角色状态提取和记忆提取都使用 Pi；OpenAI SDK 仅保留独立的向量嵌入能力。
 
 旧 `history/*.json` 保留只读；显式导入只复制已完成的 user/assistant 文本到新 Pi 会话，旧工具卡不转成可执行调用。密钥和数据位置说明见 [迁移与隐私](PRIVACY_AND_MIGRATION.md)。
 
 ## 验证
 
-`npm run check` 覆盖原生 JSONL、文件越界与 junction、工具循环、逐次授权、取消、设置加密和既有语音/网络功能。模型测试使用可控流，不访问真实 API。
+`npm run check` 覆盖原生 JSONL、文件越界与 junction、工具循环、逐次授权、取消、设置加密和网络/内存测试。模型测试使用可控流，不访问真实 API。
 
 `npm run smoke:electron` 在构建后启动隐藏的真实 Electron 窗口，使用隔离配置和本地 HTTP 模型 fixture 验证 preload、IPC、Pi 工具循环、授权界面、Windows safeStorage 与截图。测试不会读取用户设置。
 

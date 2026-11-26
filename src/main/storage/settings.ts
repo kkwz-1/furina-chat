@@ -38,28 +38,6 @@ const NON_SENSITIVE_KEYS = [
   'embeddingBaseURL',
   'vectorWeight',
   'theme',
-  'ttsEnabled',
-  'ttsEngine',
-  'gptSovitsWorkPath',
-  'gptModelPath',
-  'sovitsModelPath',
-  'textLang',
-  'genieTtsWorkPath',
-  'onnxModelDir',
-  'refAudioPath',
-  'promptText',
-  'promptLang',
-  'speedFactor',
-  'voicePythonPath',
-  'voiceModelPath',
-  'voiceDevice',
-  'voiceComputeType',
-  'voiceLanguage',
-  'voiceProactivityEnabled',
-  'voiceDoNotDisturb',
-  'voiceQuietHoursStart',
-  'voiceQuietHoursEnd',
-  'voiceSilenceMinutes',
   'memoryEnabled',
 ] as const satisfies ReadonlyArray<keyof NonSensitiveSettings>
 
@@ -390,50 +368,12 @@ function isValidSettingValue(
 ): boolean {
   if (key === 'provider') return ['custom', 'openai', 'anthropic', 'google'].includes(String(value))
   if (key === 'theme') return value === 'light' || value === 'dark'
-  if (key === 'ttsEngine') {
-    return value === 'gpt-sovits' || value === 'genie'
-  }
-  if (key === 'voiceDevice') {
-    return value === 'auto' || value === 'cpu' || value === 'cuda'
-  }
-  if (key === 'voiceComputeType') {
-    return (
-      value === 'auto'
-      || value === 'int8'
-      || value === 'int8_float16'
-      || value === 'float16'
-    )
-  }
   if (key === 'vectorWeight') {
     return (
       typeof value === 'number' &&
       Number.isFinite(value) &&
       value >= 0 &&
       value <= 1
-    )
-  }
-  if (key === 'speedFactor') {
-    return (
-      typeof value === 'number' &&
-      Number.isFinite(value) &&
-      value >= 0.5 &&
-      value <= 2
-    )
-  }
-  if (key === 'voiceQuietHoursStart' || key === 'voiceQuietHoursEnd') {
-    return (
-      typeof value === 'number'
-      && Number.isSafeInteger(value)
-      && value >= 0
-      && value <= 23
-    )
-  }
-  if (key === 'voiceSilenceMinutes') {
-    return (
-      typeof value === 'number'
-      && Number.isSafeInteger(value)
-      && value >= 1
-      && value <= 120
     )
   }
 

@@ -3,7 +3,6 @@ import {
   BrowserWindow,
   Menu,
   nativeImage,
-  powerMonitor,
   screen,
   shell,
   Tray,
@@ -234,29 +233,8 @@ async function requestQuit(): Promise<void> {
     console.warn('[Desktop] Shutdown hook failed:', error)
   }
 
-  if (loadSettings().companionEnabled) {
-    const [gpt, genie] = await Promise.all([import('./ai/gpt-sovits-tts'), import('./ai/genie-tts')])
-    gpt.stopGptSovitsServer(true); genie.stopGenieServer(true)
-  }
   shutdownComplete = true
   app.quit()
-}
-
-async function startOptionalTts(): Promise<void> {
-  const settings = loadSettings()
-  if (!settings.companionEnabled || !settings.ttsEnabled) return
-
-  try {
-    if (settings.ttsEngine === 'gpt-sovits') {
-      const { startGptSovitsServer } = await import('./ai/gpt-sovits-tts')
-      startGptSovitsServer(settings)
-    } else {
-      const { startGenieServer } = await import('./ai/genie-tts')
-      startGenieServer(settings)
-    }
-  } catch (error) {
-    console.warn('[TTS] Auto-start failed:', error)
-  }
 }
 
 if (ownsSingleInstance) {
@@ -268,14 +246,9 @@ if (ownsSingleInstance) {
     if (!ipcRegistered) {
       const runtime = registerAllIpc(main, mascot, ensureMascotWindow)
       setDesktopShutdownHook(() => runtime.shutdown())
-      powerMonitor.on('resume', () => {
-        void runtime.execute({ type: 'recoverVoice' })
-      })
       registerMascotIpc(getMascotWindow)
       ipcRegistered = true
     }
-
-    void startOptionalTts()
 
     app.on('activate', () => {
       if (loadSettings().companionEnabled && !getMascotWindow()) createMascotWindow()
