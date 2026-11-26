@@ -6,7 +6,6 @@ export interface CharacterManifest {
   stableIdentity: string
   voice: {
     characterName: string
-    referenceAudioPath: string
     promptText: string
     promptLanguage: string
   }
@@ -32,7 +31,6 @@ export const FURINA_MANIFEST: Readonly<CharacterManifest> =
       + '与旅行者平等相处。核心身份、人际边界和经历不可被动态状态改写。',
     voice: {
       characterName: 'furina',
-      referenceAudioPath: 'genie-tts-model/furina/reference.wav',
       promptText: '你好，我是芙宁娜。',
       promptLanguage: 'zh',
     },
