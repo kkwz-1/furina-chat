@@ -8,16 +8,6 @@ import type {
   ConversationSnapshot,
   ConversationUpdate,
 } from '../../shared/conversation'
-import type {
-  CompanionCommandResult,
-  CompanionSnapshot,
-  CompanionUpdate,
-} from '../../shared/companion'
-import type { AudioPacket } from '../../shared/audio'
-import type { VoiceHealthReport } from '../../shared/voice-environment'
-import type { VoiceDiagnosticsReport } from '../../shared/voice-diagnostics'
-
-type AudioResetPayload = { runId?: string }
 
 declare global {
   interface Window {
@@ -48,23 +38,9 @@ declare global {
       onConversationUpdate: (
         cb: (update: ConversationUpdate) => void,
       ) => () => void
-      enableVoice: () => Promise<CompanionCommandResult>
-      disableVoice: () => Promise<CompanionCommandResult>
-      reportVoiceCaptureFailure: (
-        reason: 'permission_denied' | 'device_lost' | 'audio_context_failed',
-      ) => Promise<CompanionCommandResult>
-      setVoicePlaybackActive?: (
-        active: boolean,
-      ) => Promise<CompanionCommandResult>
-      getCompanionSnapshot: () => Promise<CompanionSnapshot>
-      onCompanionUpdate: (
-        cb: (update: CompanionUpdate) => void,
-      ) => () => void
       getSettings: () => Promise<SettingsView>
       setSettings: (s: SettingsUpdate) => Promise<SettingsView>
       testConnection: (s: Record<string, unknown>, service: string) => Promise<{ ok: boolean; message: string }>
-      probeVoiceEnvironment: () => Promise<VoiceHealthReport>
-      getVoiceDiagnostics: () => Promise<VoiceDiagnosticsReport>
       getHistoryList: () => Promise<AgentSessionSummary[]>
       onToken: (cb: (payload: unknown) => void) => () => void
       onToolStart: (cb: (name: string) => void) => () => void
@@ -81,9 +57,6 @@ declare global {
           outcome?: 'failed'
         }) => void,
       ) => () => void
-      onAudio: (cb: (payload: AudioPacket) => void) => () => void
-      onAudioDone: (cb: (payload?: { runId?: string }) => void) => () => void
-      onAudioReset: (cb: (payload: AudioResetPayload) => void) => () => void
       getAllFacts: () => Promise<
         Array<{
           id: string
@@ -103,8 +76,6 @@ declare global {
       minimizeWindow: () => void
       maximizeWindow: () => void
       closeWindow: () => void
-      closeMascot: () => void
-      hideMascot: () => void
       toggleMascot: () => void
       mascotDrag: (payload: { action: string; screenX: number; screenY: number }) => void
       mascotResize: (size: { width: number; height: number; corner?: 'nw' | 'ne' | 'sw' | 'se' }) => void

@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef } from 'react'
 import type { Expression } from '../../../shared/types'
 import { useTalkingAlternation } from '../../hooks/useTalkingAlternation'
-import type { CompanionUpdate } from '../../../shared/companion'
 
 /**
  * 桌面精灵窗口的表情状态管理
@@ -69,25 +68,6 @@ export function useMascotState() {
       window.api.onToolDone(() => {
         setIsStreaming(true)
         setExpression('talking')
-      }),
-
-      window.api.onCompanionUpdate((update: CompanionUpdate) => {
-        const phase = update.snapshot.phase
-        if (
-          phase === 'listening'
-          || phase === 'capturing'
-          || phase === 'transcribing'
-          || phase === 'interrupted'
-        ) {
-          setIsStreaming(false)
-          setExpression('idle')
-        } else if (phase === 'thinking') {
-          setIsStreaming(true)
-          setExpression('thinking')
-        } else if (phase === 'speaking') {
-          setIsStreaming(true)
-          setExpression('talking')
-        }
       }),
     ]
 

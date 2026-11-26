@@ -7,7 +7,7 @@
 - Windows 10/11 x64。
 - 单活动对话运行。
 - 历史与记忆本地明文；仅 API 类密钥使用 Windows `safeStorage`。
-- TTS 模型外置，不实现自动下载。
+- 不再内置或启动本地 Python TTS/STT sidecar（详见 `docs/adr/0007-optional-http-speech-and-single-audio-host.md`）。
 - 不做遥测、云同步、自动更新或远端 Git 推送。
 
 ## 核心边界
@@ -16,7 +16,7 @@
 - Pi `AgentSession` / `SessionManager` 拥有模型、工具循环、压缩与原生 JSONL；`ConversationRuntime` 只托管单活动会话、取消、授权和 revision 事件。
 - 每轮固定供应商、模型和密钥快照；根取消信号传入 Pi、工具及可选陪伴能力。切换会话等待旧运行停止和持久化。
 - 文件工具只访问用户选择且真实路径校验通过的工作区；每条 PowerShell 命令必须单次确认。工作目录不是操作系统沙箱。
-- 陪伴模式默认关闭，角色、语音、记忆按需加载。旧 JSON 历史只读，通过显式导入已完成文本继续。
+- 陪伴模式默认关闭，角色与记忆按需加载。旧 JSON 历史只读，通过显式导入已完成文本继续。
 - provider 原始错误不得发送到 renderer。
 - 主/桌宠 preload 分离；所有敏感 IPC 都要校验当前主窗口 sender。
 - `fetch_webpage` 必须通过 `safeFetchText`，不能直接使用全局 `fetch`。
@@ -32,11 +32,9 @@ npm run build
 npm run package
 ```
 
-新行为先在 `tests/` 通过公开 seam 写失败测试，再实现最小修复。不要让测试直接依赖真实 Electron userData、真实 API 或真实 TTS。
+新行为先在 `tests/` 通过公开 seam 写失败测试，再实现最小修复。不要让测试直接依赖真实 Electron userData 或真实 API。
 
 ## 不应提交
 
 - `node_modules/`、`out/`、`dist/`、缓存；
-- `genie-tts-model/`；
-- GPT/SoVITS 权重与整合包；
 - `.env`、明文密钥或用户数据。

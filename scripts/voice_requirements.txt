@@ -1,5 +1,0 @@
-faster-whisper>=1.1,<2
-numpy>=1.26,<3
-silero-vad>=5.1,<7
-torch>=2.2
-websockets>=12,<16

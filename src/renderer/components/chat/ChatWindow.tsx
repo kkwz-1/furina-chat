@@ -1,11 +1,10 @@
-import React, { useRef, useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react'
+import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react'
 import type { Message, ToolCall } from '../../../shared/types'
 import MessageBubble from './MessageBubble'
 import ChatInput from './ChatInput'
 import { useChatStore } from '../../store/chatStore'
 import type { PublicFailure } from '../../../shared/conversation'
 import ToolActivity from './ToolActivity'
-const VoiceControls = lazy(() => import('../voice/VoiceControls'))
 
 interface ChatWindowProps {
   messages: Message[]
@@ -26,7 +25,6 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
   const bottomRef = useRef<HTMLDivElement>(null)
   const [userScrolledUp, setUserScrolledUp] = useState(false)
   const snapshot = useChatStore(s => s.conversation.snapshot)
-  const companionEnabled = useChatStore(s => s.companionEnabled)
   const companion = snapshot.mode === 'companion'
   const [workspaceError, setWorkspaceError] = useState('')
   const chooseWorkspace = async () => {
@@ -117,7 +115,6 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
       )}
 
       {snapshot.run && <p role="status" className="px-6 text-xs text-surface-400">{snapshot.run.phase === 'cancelling' ? '正在停止…' : snapshot.run.phase === 'authorizing' ? '等待你的确认…' : snapshot.run.phase === 'tool' ? '正在执行工具…' : '正在处理…'}</p>}
-      {companion && companionEnabled && !snapshot.legacy && <Suspense fallback={null}><VoiceControls /></Suspense>}
       {snapshot.legacy ? <div className="p-5 text-center"><button className="rounded-lg bg-amber-500 px-4 py-2 text-sm text-white" onClick={() => { void importLegacy() }}>导入已完成的文本并继续</button></div> : (
 
       <ChatInput
