@@ -60,7 +60,15 @@ export function createDesktopTools(
       writeFile: async (path, content) => writeFile(await checked(path), content, 'utf8'),
     } })),
     desktopTool(createLsToolDefinition(workspace, { operations: {
-      exists: async path => { await checked(path); return true },
+      exists: async path => {
+        try {
+          await checked(path)
+          return true
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+          throw error
+        }
+      },
       stat: async path => stat(await checked(path)),
       readdir: async path => readdir(await checked(path)),
     } })),

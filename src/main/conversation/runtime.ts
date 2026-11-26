@@ -75,6 +75,22 @@ interface Run {
   updates: Map<string, Partial<ToolCall>>
 }
 
+function mapGenerationFailure(error: unknown): PublicFailure {
+  const code = error instanceof Error ? error.message : ''
+  switch (code) {
+    case 'MODEL_NOT_CONFIGURED':
+      return { code: 'GENERATION_FAILED', message: '请先在设置中配置模型和 API Key。' }
+    case 'MODEL_NOT_FOUND':
+      return { code: 'GENERATION_FAILED', message: '找不到所选模型，请检查设置中的模型名称。' }
+    case 'INVALID_MODEL_ENDPOINT':
+      return { code: 'GENERATION_FAILED', message: '模型服务地址无效，请检查设置中的 API 地址。' }
+    case 'WORKSPACE_CHANGED':
+      return { code: 'GENERATION_FAILED', message: '工作区目录已变更或不可用，请重新选择工作区或新建会话。' }
+    default:
+      return { code: 'GENERATION_FAILED', message: '任务失败，请检查模型配置、工作区或网络后重试。' }
+  }
+}
+
 export function createConversationRuntime(deps: ConversationRuntimeDependencies): DesktopConversationRuntime {
   let manager: SessionManager
   let run: Run | undefined
@@ -162,11 +178,12 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
     if (run !== current) return
     if (event.type === 'message_start' || event.type === 'message_update') {
       current.live = event.message
-      if (event.message.role === 'assistant') {
-        state.run!.assistantMessageId = `msg_assistant_${event.message.timestamp}`
-        if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
-          current.hooks?.onText?.(event.assistantMessageEvent.delta)
-        }
+      if (
+        event.message.role === 'assistant'
+        && event.type === 'message_update'
+        && event.assistantMessageEvent.type === 'text_delta'
+      ) {
+        current.hooks?.onText?.(event.assistantMessageEvent.delta)
       }
     }
     if (event.type === 'message_end') current.live = undefined
@@ -182,7 +199,13 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
       current.updates.delete(event.toolCallId)
       state.run!.phase = 'generating'
     }
-    project(); publish()
+    project()
+    if ((event.type === 'message_start' || event.type === 'message_update') && event.message.role === 'assistant') {
+      const assistant = [...state.messages].reverse().find(message => message.role === 'assistant' && message.isStreaming)
+        ?? [...state.messages].reverse().find(message => message.role === 'assistant')
+      if (assistant) state.run!.assistantMessageId = assistant.id
+    }
+    publish()
   }
   const begin = (request: ConversationTurnRequest): ConversationCommandResult => {
     if (closed || run) return fail('INVALID_COMMAND', '请先停止当前任务。')
@@ -220,13 +243,12 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
         const last = [...current.session.messages].reverse().find(message => message.role === 'assistant')
         if (last?.role === 'assistant' && last.stopReason === 'error') throw new Error('MODEL_REQUEST_FAILED')
         if (current.hooks) {
-          state.run!.phase = 'tts'; publish()
           const response = last?.role === 'assistant' ? last.content.filter(block => block.type === 'text').map(block => block.text).join('') : ''
           await current.hooks.finish(response)
         }
       } catch (error) {
         if (!current.controller.signal.aborted && !isConversationCancelled(error)) {
-          state.failure = { code: 'GENERATION_FAILED', message: '任务失败，请检查模型配置、工作区或网络后重试。' }
+          state.failure = mapGenerationFailure(error)
         }
       } finally {
         unsubscribe?.()
