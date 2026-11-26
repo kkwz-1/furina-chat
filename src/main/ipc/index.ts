@@ -3,7 +3,7 @@ import { registerChatIpc } from './chat.ipc'
 import { registerStorageIpc } from './storage.ipc'
 import { registerWindowIpc } from './window.ipc'
 import { createWindowRegistry } from '../windows/registry'
-import type { CompanionRuntime } from '../companion/runtime'
+import type { DesktopConversationRuntime } from '../conversation/runtime'
 
 export type { WindowRegistry } from '../windows/registry'
 
@@ -29,7 +29,7 @@ export function registerAllIpc(
   mainWindow: BrowserWindow,
   mascotWindow: BrowserWindow | null,
   ensureMascot?: () => BrowserWindow | null,
-): CompanionRuntime {
+): DesktopConversationRuntime {
   windows.set({ main: mainWindow, mascot: mascotWindow })
   const runtime = registerChatIpc(windows)
   registerStorageIpc(() => windows.getMain(), () => windows.getMascot()?.close())

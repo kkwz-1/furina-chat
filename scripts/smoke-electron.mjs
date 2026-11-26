@@ -83,7 +83,6 @@ async function run() {
   main.webContents.on('console-message', (_event, level, message) => { if (level >= 3) errors.push(message) })
   await waitFor(async () => js('Boolean(window.api && document.querySelector("textarea"))'))
   assert.equal(BrowserWindow.getAllWindows().length, 1, 'Companion window must be off by default')
-  assert.equal((await js('window.api.getCompanionSnapshot()')).voiceEnabled, false)
   const config = { provider: 'custom', baseURL: `http://127.0.0.1:${server.address().port}/v1`, model: 'smoke-model', apiKey: 'smoke-only-key', companionEnabled: false }
   const settings = await js(`window.api.setSettings(${JSON.stringify(config)})`)
   assert.equal(settings.hasApiKey, true)

@@ -4,21 +4,18 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron'
 import OpenAI from 'openai'
-import type { SettingsUpdate, SettingsView } from '../../shared/settings'
+import type { SettingsUpdate } from '../../shared/settings'
 import { IPC_CHANNELS } from '../../shared/types'
-import type { VoiceHealthReport } from '../../shared/voice-environment'
-import type { VoiceDiagnosticsReport } from '../../shared/voice-diagnostics'
 import {
   loadResolvedSettings,
   loadSettingsView,
   saveSettings,
 } from '../storage/settings'
-import { getConversationRuntime, disableOptionalCompanion } from './chat.ipc'
+import { getConversationRuntime } from './chat.ipc'
 import { completeText, selectedModel } from '../agent/models'
 import { isTrustedMainFrameSender } from './trust'
 
 const MAX_SETTING_STRING_LENGTH = 32_768
-const MAX_PROMPT_LENGTH = 8_000
 
 type MainWindowSource =
   | BrowserWindow
@@ -30,35 +27,18 @@ export function registerStorageIpc(
 ): void {
   ipcMain.handle(IPC_CHANNELS.SETTINGS_GET, (event) => {
     assertTrustedMainRenderer(event, mainWindowSource)
-    return viewSettings(loadSettingsView())
+    return loadSettingsView()
   })
 
   ipcMain.handle(IPC_CHANNELS.SETTINGS_SET, async (event, input: unknown) => {
     assertTrustedMainRenderer(event, mainWindowSource)
     const settings = saveSettings(parseSettingsUpdate(input))
     if (!settings.companionEnabled) {
-      await disableOptionalCompanion()
       if (getConversationRuntime().snapshot().mode === 'companion' && getConversationRuntime().snapshot().run) await getConversationRuntime().execute({ type: 'cancel', commandId: createCommandId() })
       onCompanionDisabled?.()
     }
-    return viewSettings(settings)
+    return settings
   })
-
-  ipcMain.handle(
-    IPC_CHANNELS.VOICE_ENVIRONMENT_PROBE,
-    async (event): Promise<VoiceHealthReport> => {
-      assertTrustedMainRenderer(event, mainWindowSource)
-      const { probeConfiguredVoiceEnvironment } = await import('../voice/production-environment')
-      return probeConfiguredVoiceEnvironment(loadResolvedSettings())
-    },
-  )
-  ipcMain.handle(
-    IPC_CHANNELS.VOICE_DIAGNOSTICS_GET,
-    (event): Promise<VoiceDiagnosticsReport> => {
-      assertTrustedMainRenderer(event, mainWindowSource)
-      return import('../voice/production-diagnostics').then(module => module.getVoiceSessionDiagnostics().snapshot())
-    },
-  )
 
   ipcMain.handle(
     IPC_CHANNELS.SETTINGS_TEST_CONNECTION,
@@ -165,36 +145,7 @@ export function registerStorageIpc(
           }
         }
 
-        const start = Date.now()
-        const [{ checkGenieServerHealth }, { checkGptSovitsHealth }] = await Promise.all([import('../ai/genie-tts'), import('../ai/gpt-sovits-tts')])
-        if (settings.ttsEngine === 'genie') {
-          if (await checkGenieServerHealth()) {
-            return {
-              ok: true,
-              message: `Genie-TTS 连接成功 (${Date.now() - start}ms)`,
-            }
-          }
-          if (await checkGptSovitsHealth()) {
-            return {
-              ok: true,
-              message: `GPT-SoVITS 连接成功 (${Date.now() - start}ms)`,
-            }
-          }
-        } else {
-          if (await checkGptSovitsHealth()) {
-            return {
-              ok: true,
-              message: `GPT-SoVITS 连接成功 (${Date.now() - start}ms)`,
-            }
-          }
-          if (await checkGenieServerHealth()) {
-            return {
-              ok: true,
-              message: `Genie-TTS 连接成功 (${Date.now() - start}ms)`,
-            }
-          }
-        }
-        return { ok: false, message: '无法连接 TTS 服务' }
+        return { ok: false, message: '不支持的测试服务' }
       } catch (error: unknown) {
         return connectionFailure(error)
       }
@@ -205,25 +156,6 @@ export function registerStorageIpc(
     assertTrustedMainRenderer(event, mainWindowSource)
     return getConversationRuntime().listSessions()
   })
-
-  ipcMain.handle(
-    IPC_CHANNELS.HISTORY_DELETE,
-    async (event, sessionId: unknown) => {
-      assertTrustedMainRenderer(event, mainWindowSource)
-      if (
-        typeof sessionId !== 'string'
-        || !/^[a-z0-9_-]{1,160}$/i.test(sessionId)
-      ) {
-        throw new Error('INVALID_HISTORY_REQUEST')
-      }
-      const result = await getConversationRuntime().execute({
-        type: 'deleteSession',
-        commandId: createCommandId(),
-        sessionId,
-      })
-      return result.ok
-    },
-  )
 
   ipcMain.handle(IPC_CHANNELS.MEMORY_LIST, (event) => {
     assertTrustedMainRenderer(event, mainWindowSource)
@@ -309,26 +241,11 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
     'embeddingModel',
     'embeddingApiKey',
     'embeddingBaseURL',
-    'gptSovitsWorkPath',
-    'gptModelPath',
-    'sovitsModelPath',
-    'textLang',
-    'genieTtsWorkPath',
-    'onnxModelDir',
-    'refAudioPath',
-    'promptText',
-    'promptLang',
-    'voicePythonPath',
-    'voiceModelPath',
-    'voiceLanguage',
   ] as const
   const booleanKeys = [
     'companionEnabled', 'clearOpenaiApiKey', 'clearAnthropicApiKey', 'clearGeminiApiKey',
     'embeddingEnabled',
     'memoryEnabled',
-    'ttsEnabled',
-    'voiceProactivityEnabled',
-    'voiceDoNotDisturb',
     'clearApiKey',
     'clearTavilyApiKey',
     'clearEmbeddingApiKey',
@@ -337,11 +254,7 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
   for (const key of stringKeys) {
     if (!Object.prototype.hasOwnProperty.call(input, key)) continue
     const value = input[key]
-    const limit =
-      key === 'promptText'
-        ? MAX_PROMPT_LENGTH
-        : MAX_SETTING_STRING_LENGTH
-    if (typeof value !== 'string' || value.length > limit) {
+    if (typeof value !== 'string' || value.length > MAX_SETTING_STRING_LENGTH) {
       throw new Error('INVALID_SETTINGS')
     }
     output[key] = value
@@ -354,21 +267,12 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
     output[key] = input[key]
   }
 
-  for (
-    const key of [
-      'vectorWeight',
-      'speedFactor',
-      'voiceQuietHoursStart',
-      'voiceQuietHoursEnd',
-      'voiceSilenceMinutes',
-    ] as const
-  ) {
-    if (!Object.prototype.hasOwnProperty.call(input, key)) continue
-    const value = input[key]
+  if (Object.prototype.hasOwnProperty.call(input, 'vectorWeight')) {
+    const value = input.vectorWeight
     if (typeof value !== 'number' || !Number.isFinite(value)) {
       throw new Error('INVALID_SETTINGS')
     }
-    output[key] = value
+    output.vectorWeight = value
   }
 
   if (Object.prototype.hasOwnProperty.call(input, 'provider')) {
@@ -380,36 +284,6 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
       throw new Error('INVALID_SETTINGS')
     }
     output.theme = input.theme
-  }
-  if (Object.prototype.hasOwnProperty.call(input, 'ttsEngine')) {
-    if (
-      input.ttsEngine !== 'gpt-sovits' &&
-      input.ttsEngine !== 'genie'
-    ) {
-      throw new Error('INVALID_SETTINGS')
-    }
-    output.ttsEngine = input.ttsEngine
-  }
-  if (Object.prototype.hasOwnProperty.call(input, 'voiceDevice')) {
-    if (
-      input.voiceDevice !== 'auto'
-      && input.voiceDevice !== 'cpu'
-      && input.voiceDevice !== 'cuda'
-    ) {
-      throw new Error('INVALID_SETTINGS')
-    }
-    output.voiceDevice = input.voiceDevice
-  }
-  if (Object.prototype.hasOwnProperty.call(input, 'voiceComputeType')) {
-    if (
-      input.voiceComputeType !== 'auto'
-      && input.voiceComputeType !== 'int8'
-      && input.voiceComputeType !== 'int8_float16'
-      && input.voiceComputeType !== 'float16'
-    ) {
-      throw new Error('INVALID_SETTINGS')
-    }
-    output.voiceComputeType = input.voiceComputeType
   }
 
   return output as SettingsUpdate
@@ -425,12 +299,11 @@ function parseConnectionSettings(
 
 function parseService(
   service: unknown,
-): 'chat' | 'tavily' | 'embedding' | 'tts' {
+): 'chat' | 'tavily' | 'embedding' {
   if (
     service === 'chat' ||
     service === 'tavily' ||
-    service === 'embedding' ||
-    service === 'tts'
+    service === 'embedding'
   ) {
     return service
   }
@@ -489,10 +362,4 @@ function connectionFailure(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
-
-async function viewSettings(settings: SettingsView): Promise<SettingsView> {
-  if (!settings.companionEnabled) return settings
-  const { resolveVoiceSettingsView } = await import('../voice/production-environment')
-  return resolveVoiceSettingsView(settings)
 }

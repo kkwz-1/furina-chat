@@ -2,7 +2,6 @@ import {
   DEFAULT_SETTINGS,
   type AppSettings,
 } from './types'
-import type { VoiceRuntimeSource } from './voice-environment'
 
 export const SECRET_SETTING_KEYS = [
   'apiKey',
@@ -53,7 +52,6 @@ export interface SettingsDocumentV3
 
 export interface SettingsView extends SettingsDocumentV3 {
   securityError?: SettingsSecurityError
-  voiceRuntimeSource?: VoiceRuntimeSource
 }
 
 export interface SettingsUpdate

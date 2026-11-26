@@ -42,17 +42,6 @@ export function registerWindowIpc({
     main?.close()
   })
 
-  const mascotFromMain = (event: IpcMainEvent): BrowserWindow | null => {
-    const main = getMainWindow()
-    return fromWindow(event, main) ? getMascotWindow() : null
-  }
-
-  ipcMain.on(IPC_CHANNELS.MASCOT_CLOSE, (event) => {
-    mascotFromMain(event)?.hide()
-  })
-  ipcMain.on(IPC_CHANNELS.MASCOT_HIDE, (event) => {
-    mascotFromMain(event)?.hide()
-  })
   ipcMain.on(IPC_CHANNELS.MASCOT_TOGGLE, (event) => {
     if (!fromWindow(event, getMainWindow())) return
     const existing = getMascotWindow()

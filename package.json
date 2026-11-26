@@ -67,36 +67,8 @@
     ],
     "extraResources": [
       {
-        "from": "ref_normal.wav",
-        "to": "ref_normal.wav"
-      },
-      {
         "from": "build/tray.png",
         "to": "tray.png"
-      },
-      {
-        "from": "docs/TTS.md",
-        "to": "docs/TTS.md"
-      },
-      {
-        "from": "scripts/voice_sidecar.py",
-        "to": "voice/voice_sidecar.py"
-      },
-      {
-        "from": "scripts/voice_requirements.txt",
-        "to": "voice/voice_requirements.txt"
-      },
-      {
-        "from": "scripts/setup-voice.ps1",
-        "to": "voice/setup-voice.ps1"
-      },
-      {
-        "from": "scripts/voice_setup.py",
-        "to": "voice/voice_setup.py"
-      },
-      {
-        "from": "docs/VOICE.md",
-        "to": "docs/VOICE.md"
       },
       {
         "from": ".cache/pi-tools/bin",

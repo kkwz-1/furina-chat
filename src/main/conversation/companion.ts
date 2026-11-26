@@ -1,19 +1,16 @@
 import electron from 'electron'
 import { join } from 'node:path'
 import type { CompanionTurnContext, CompanionTurnHooks } from './runtime'
-import type { ConversationRuntimeOutput } from './production'
 import { APP_DATA_DIR } from '../../shared/constants'
 import { createCharacterStateStore, evolveCharacterState } from '../character'
 import { buildSystemPrompt } from '../ai/personality'
-import { createTokenSink } from '../ai/token-sink'
-import { createProductionSpeechSynthesizer } from '../voice/speech-output'
 import { createMemoryRetriever } from '../memory/retriever'
 import { createMemoryExtractor } from '../memory/extractor'
 import { computeEmbeddings } from '../memory/embedding'
 import { getAllFacts, markRetrieved, getExtractionState, recordExtractionAttempt, upsertFacts } from '../memory/store'
 import { completeText, selectedModel } from '../agent/models'
 
-export async function prepareCompanionTurn(context: CompanionTurnContext, output: ConversationRuntimeOutput): Promise<CompanionTurnHooks> {
+export async function prepareCompanionTurn(context: CompanionTurnContext): Promise<CompanionTurnHooks> {
   const { settings, signal, runId } = context
   const character = createCharacterStateStore({ filePath: join(electron.app.getPath('userData'), APP_DATA_DIR, 'character-state.json') })
   const embed = (texts: string[], abort?: AbortSignal) => computeEmbeddings(texts, abort, settings)
@@ -23,30 +20,10 @@ export async function prepareCompanionTurn(context: CompanionTurnContext, output
     ? await memory.retrieveRelevantFacts(context.text, recent.slice(-12), 8, signal).catch(() => {
       signal.throwIfAborted(); console.warn('[Memory] Retrieval skipped'); return []
     }) : []
-  const synthesizer = settings.ttsEnabled ? createProductionSpeechSynthesizer() : null
-  let speechTail = Promise.resolve()
-  let speechFailed = false
-  const sink = createTokenSink({
-    onToken: () => undefined,
-    onSentence: synthesizer ? sentence => {
-      speechTail = speechTail.then(async () => {
-        signal.throwIfAborted()
-        for await (const packet of synthesizer.synthesize(sentence, { runId, signal, settings })) {
-          signal.throwIfAborted(); output.audio(packet)
-        }
-      }).catch(() => { speechFailed = true })
-    } : undefined,
-  })
   return {
     systemPrompt: buildSystemPrompt(settings, facts, character.snapshot()),
-    onText: delta => sink.push(delta),
-    reset: () => synthesizer?.reset(runId),
     async finish(response) {
-      sink.finish()
-      await speechTail
       signal.throwIfAborted()
-      if (synthesizer) { output.audioDone({ runId }); synthesizer.reset(runId) }
-      if (speechFailed) console.warn('[TTS] Speech unavailable; text reply preserved')
       if (settings.memoryEnabled) {
         const extractor = createMemoryExtractor({
           getSettings: () => ({ ...settings, apiKey: selectedModel(settings).key }),

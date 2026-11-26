@@ -180,16 +180,6 @@ void test('SettingsStore defaults memory off for a new installation and preserve
 
   assert.equal(store.loadView().memoryEnabled, false)
   assert.equal(store.loadView().schemaVersion, 3)
-  assert.equal(store.loadView().voicePythonPath, '')
-  assert.equal(store.loadView().voiceModelPath, '')
-  assert.equal(store.loadView().voiceDevice, 'auto')
-  assert.equal(store.loadView().voiceComputeType, 'auto')
-  assert.equal(store.loadView().voiceLanguage, 'zh')
-  assert.equal(store.loadView().voiceProactivityEnabled, false)
-  assert.equal(store.loadView().voiceDoNotDisturb, false)
-  assert.equal(store.loadView().voiceQuietHoursStart, 23)
-  assert.equal(store.loadView().voiceQuietHoursEnd, 8)
-  assert.equal(store.loadView().voiceSilenceMinutes, 10)
 
   const configured = store.save({
     apiKey: 'sk-configured',
@@ -265,4 +255,93 @@ void test('SettingsStore blocks writes when v2 key indicators exist but secrets.
   const afterSave = store.save({ theme: 'light' })
   assert.equal(afterSave.securityError?.code, 'SECRET_DECRYPT_FAILED')
   assert.equal(readFileSync(settingsPath, 'utf8'), original)
+})
+
+void test('SettingsStore loads legacy settings containing retired TTS/voice keys cleanly and strips them on save', () => {
+  const directory = createTemporaryDirectory()
+  const settingsPath = join(directory, 'settings.json')
+  writeFileSync(
+    settingsPath,
+    JSON.stringify({
+      schemaVersion: 3,
+      provider: 'custom',
+      characterName: '芙宁娜',
+      theme: 'dark',
+      companionEnabled: true,
+      ttsEnabled: true,
+      ttsEngine: 'gpt-sovits',
+      gptSovitsWorkPath: 'D:\\gpt-sovits\\src',
+      gptModelPath: 'model.ckpt',
+      sovitsModelPath: 'model.pth',
+      genieTtsWorkPath: 'D:\\genie',
+      onnxModelDir: 'D:\\onnx',
+      refAudioPath: 'ref_normal.wav',
+      promptText: '你好',
+      promptLang: 'zh',
+      speedFactor: 1.2,
+      voicePythonPath: 'C:\\Python311\\python.exe',
+      voiceModelPath: 'D:\\whisper',
+      voiceDevice: 'cuda',
+      voiceComputeType: 'float16',
+      voiceLanguage: 'zh',
+      voiceProactivityEnabled: true,
+      voiceDoNotDisturb: true,
+      voiceQuietHoursStart: 22,
+      voiceQuietHoursEnd: 7,
+      voiceSilenceMinutes: 15,
+    }),
+    'utf8',
+  )
+
+  const store = new SettingsStore({
+    settingsPath,
+    secretStore: new SecretStore({
+      filePath: join(directory, 'secrets.dat'),
+      crypto: createFakeCrypto(),
+    }),
+  })
+
+  const view = store.loadView()
+  assert.equal(view.securityError, undefined)
+  assert.equal(view.companionEnabled, true)
+  assert.equal('ttsEnabled' in view, false)
+  assert.equal('voicePythonPath' in view, false)
+  assert.equal('voiceProactivityEnabled' in view, false)
+
+  const resolved = store.loadResolvedSettings()
+  assert.equal(resolved.companionEnabled, true)
+  assert.equal('ttsEnabled' in resolved, false)
+  assert.equal('voiceModelPath' in resolved, false)
+
+  const savedView = store.save({ theme: 'light' })
+  assert.equal(savedView.theme, 'light')
+  assert.equal(savedView.securityError, undefined)
+
+  const persisted = JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, unknown>
+  assert.equal(persisted.theme, 'light')
+  for (const retiredKey of [
+    'ttsEnabled',
+    'ttsEngine',
+    'gptSovitsWorkPath',
+    'gptModelPath',
+    'sovitsModelPath',
+    'genieTtsWorkPath',
+    'onnxModelDir',
+    'refAudioPath',
+    'promptText',
+    'promptLang',
+    'speedFactor',
+    'voicePythonPath',
+    'voiceModelPath',
+    'voiceDevice',
+    'voiceComputeType',
+    'voiceLanguage',
+    'voiceProactivityEnabled',
+    'voiceDoNotDisturb',
+    'voiceQuietHoursStart',
+    'voiceQuietHoursEnd',
+    'voiceSilenceMinutes',
+  ]) {
+    assert.equal(retiredKey in persisted, false, `Expected retired key ${retiredKey} to be stripped`)
+  }
 })
