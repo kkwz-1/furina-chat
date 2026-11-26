@@ -1,11 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
 import type { AssistantMessage } from '@earendil-works/pi-ai/compat'
+import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import { PiSessionStore } from '../src/main/agent/sessions'
 import { createDesktopSession } from '../src/main/agent/session'
+import { createDesktopTools } from '../src/main/agent/tools'
+import { createRunModel } from '../src/main/agent/models'
+import { projectSession } from '../src/main/agent/projection'
 import { createConversationRuntime } from '../src/main/conversation/runtime'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
 import type { ConversationSnapshot } from '../src/shared/conversation'
@@ -125,4 +129,165 @@ void test('failed terminal commands retain their exit code and output in native 
     assert.equal(tool.exitCode, 7)
     assert.match(tool.result ?? '', /failure detail/)
   } finally { await runtime.shutdown() }
+})
+
+void test('ls returns Path not found on missing workspace path while still rejecting traversal', async (t) => {
+  const directory = resolve(await mkdtemp(join('.cache', 'pi-ls-')))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await mkdir(join(directory, 'sub'))
+  const tools = createDesktopTools(
+    directory,
+    { search: () => Promise.resolve(null), fetch: () => Promise.resolve(''), open: () => Promise.resolve('') },
+    () => undefined,
+  )
+  const ls = tools.find(tool => tool.name === 'ls')
+  assert.ok(ls)
+
+  const existing = await ls.execute('call_ok', { path: '.' }, undefined, undefined, undefined as never)
+  assert.match((existing.content[0] as { text: string }).text, /sub\//)
+
+  await assert.rejects(
+    ls.execute('call_missing', { path: 'missing-dir' }, undefined, undefined, undefined as never),
+    /Path not found/,
+  )
+  await assert.rejects(
+    ls.execute('call_escape', { path: '../outside' }, undefined, undefined, undefined as never),
+    /路径超出当前工作目录/,
+  )
+})
+
+void test('projectSession disambiguates same-ms IDs, retains live message, and omits finishReason while streaming', () => {
+  const mkAssistant = (text: string, timestamp: number): AssistantMessage => ({
+    role: 'assistant',
+    content: [{ type: 'text', text }],
+    api: 'openai-completions',
+    provider: 'furina-custom',
+    model: 'test-model',
+    usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason: 'stop',
+    timestamp,
+  })
+  const first = mkAssistant('第一段', 1_000)
+  const live = mkAssistant('流式第二段', 1_000)
+  const entries: SessionEntry[] = [
+    { type: 'message', id: 'e1', parentId: null, timestamp: '2026-01-01T00:00:01.000Z', message: first },
+  ]
+
+  const streaming = projectSession(entries, live, true)
+  assert.equal(streaming.length, 2)
+  assert.equal(streaming[0].id, 'msg_assistant_1000')
+  assert.equal(streaming[0].isStreaming, false)
+  assert.equal(streaming[0].finishReason, 'completed')
+  assert.equal(streaming[1].id, 'msg_assistant_1000_2')
+  assert.equal(streaming[1].content, '流式第二段')
+  assert.equal(streaming[1].isStreaming, true)
+  assert.equal('finishReason' in streaming[1], false)
+
+  const finished = projectSession([...entries, { type: 'message', id: 'e2', parentId: 'e1', timestamp: '2026-01-01T00:00:01.000Z', message: live }], undefined, false)
+  assert.equal(finished[1].id, 'msg_assistant_1000_2')
+  assert.equal(finished[1].isStreaming, false)
+  assert.equal(finished[1].finishReason, 'completed')
+})
+
+void test('createRunModel throws INVALID_MODEL_ENDPOINT on malformed custom baseURL', async () => {
+  for (const baseURL of ['', 'not-a-url', 'ftp://example.com/v1']) {
+    await assert.rejects(
+      createRunModel({ ...DEFAULT_SETTINGS, provider: 'custom', apiKey: 'sk-test', model: 'm', baseURL }),
+      /INVALID_MODEL_ENDPOINT/,
+    )
+  }
+})
+
+void test('runtime syncs disambiguated assistantMessageId, avoids tts phase, and maps config errors safely', async (t) => {
+  const directory = resolve(await mkdtemp(join('.cache', 'pi-runtime-fixes-')))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const sessions = new PiSessionStore(join(directory, 'data'))
+  const fixedTs = 1_700_000_000_123
+  let step = 0
+  let finishedText = ''
+  const observedSnapshots: ConversationSnapshot[] = []
+
+  const runtime = createConversationRuntime({
+    sessions,
+    settingsSnapshot: () => ({ ...DEFAULT_SETTINGS, companionEnabled: true, apiKey: 'test-only', memoryEnabled: false }),
+    web: () => ({ search: () => Promise.resolve(null), fetch: () => Promise.resolve(''), open: () => Promise.resolve('') }),
+    prepareCompanion: () => Promise.resolve({
+      systemPrompt: 'test prompt',
+      finish: (text) => { finishedText = text; return Promise.resolve() },
+    }),
+    createSession: async options => {
+      const session = await createDesktopSession(options)
+      session.agent.streamFunction = model => {
+        step++
+        const stream = createAssistantMessageEventStream()
+        if (step === 1) {
+          const msg: AssistantMessage = {
+            role: 'assistant',
+            content: [{ type: 'toolCall', id: 'call_1', name: 'web_search', arguments: { query: 'q' } }],
+            api: model.api, provider: model.provider, model: model.id,
+            usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            stopReason: 'toolUse', timestamp: fixedTs,
+          }
+          stream.push({ type: 'done', reason: 'toolUse', message: msg })
+        } else {
+          const partial: AssistantMessage = {
+            role: 'assistant',
+            content: [{ type: 'text', text: '半截回复' }],
+            api: model.api, provider: model.provider, model: model.id,
+            usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            stopReason: 'stop', timestamp: fixedTs,
+          }
+          stream.push({ type: 'start', partial })
+          stream.push({ type: 'text_delta', contentIndex: 0, delta: '半截回复', partial })
+          stream.push({ type: 'done', reason: 'stop', message: partial })
+        }
+        return stream
+      }
+      return session
+    },
+  })
+
+  const unsubscribe = runtime.subscribe(update => observedSnapshots.push(update.snapshot))
+  try {
+    await runtime.execute({ type: 'newSession', commandId: 'new-comp', mode: 'companion' })
+    await runtime.execute({ type: 'send', commandId: 'send', text: '测试同步' })
+    await until(runtime, state => !state.run)
+
+    assert.equal(finishedText, '半截回复')
+    assert.equal(observedSnapshots.some(snap => snap.run?.phase === 'tts'), false)
+    const synced = observedSnapshots.find(snap => snap.run?.assistantMessageId === `msg_assistant_${fixedTs}_2`)
+    assert.ok(synced, 'expected run.assistantMessageId to match disambiguated projected message ID')
+    const streamingMsg = synced.messages.find(msg => msg.id === `msg_assistant_${fixedTs}_2`)
+    assert.equal(streamingMsg?.isStreaming, true)
+    assert.equal(streamingMsg?.finishReason, undefined)
+  } finally {
+    unsubscribe()
+    await runtime.shutdown()
+  }
+
+  for (const [errorCode, expectedPattern] of [
+    ['MODEL_NOT_CONFIGURED', /配置模型和 API Key/],
+    ['MODEL_NOT_FOUND', /找不到所选模型/],
+    ['INVALID_MODEL_ENDPOINT', /服务地址无效/],
+    ['WORKSPACE_CHANGED', /工作区目录已变更/],
+    ['RAW_PROVIDER_ERROR: sk-secret-123', /任务失败，请检查模型配置/],
+  ] as const) {
+    const errRuntime = createConversationRuntime({
+      sessions: new PiSessionStore(join(directory, `data-${errorCode.slice(0, 8)}`)),
+      settingsSnapshot: () => ({ ...DEFAULT_SETTINGS, apiKey: 'test-only', memoryEnabled: false }),
+      web: () => ({ search: () => Promise.resolve(null), fetch: () => Promise.resolve(''), open: () => Promise.resolve('') }),
+      createSession: () => Promise.reject(new Error(errorCode)),
+    })
+    try {
+      await errRuntime.execute({ type: 'send', commandId: 'send-err', text: 'hello' })
+      await until(errRuntime, state => !state.run)
+      const failure = errRuntime.snapshot().failure
+      assert.ok(failure)
+      assert.equal(failure.code, 'GENERATION_FAILED')
+      assert.match(failure.message, expectedPattern)
+      assert.equal(failure.message.includes('sk-secret-123'), false)
+    } finally {
+      await errRuntime.shutdown()
+    }
+  }
 })

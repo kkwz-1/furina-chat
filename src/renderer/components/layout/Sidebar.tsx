@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import type { AgentSessionSummary } from '../../../shared/conversation'
 import { useChatStore } from '../../store/chatStore'
 
@@ -16,8 +16,19 @@ function Sidebar({ isOpen, onSelectSession, onNewSession, onDeleteSession, activ
   const [sessions, setSessions] = useState<AgentSessionSummary[]>([])
   const companionEnabled = useChatStore(state => state.companionEnabled)
   const running = useChatStore(state => state.isStreaming)
+  const prevRef = useRef<{ isOpen: boolean; activeSessionId: string; running: boolean } | null>(null)
   const load = useCallback(async () => { setSessions(await window.api.getHistoryList()) }, [])
-  useEffect(() => { if (isOpen) void load().catch(() => setSessions([])) }, [isOpen, load, activeSessionId, running])
+  useEffect(() => {
+    const prev = prevRef.current
+    prevRef.current = { isOpen, activeSessionId, running }
+    if (!isOpen) return
+    const opened = !prev || !prev.isOpen
+    const sessionChanged = Boolean(prev && prev.activeSessionId !== activeSessionId)
+    const runCompleted = Boolean(prev && prev.running && !running)
+    if (opened || sessionChanged || runCompleted) {
+      void load().catch(() => setSessions([]))
+    }
+  }, [isOpen, load, activeSessionId, running])
   const newCompanion = async () => {
     useChatStore.getState().applyConversationResult(await window.api.newSession({ mode: 'companion' }))
   }

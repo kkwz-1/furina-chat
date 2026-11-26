@@ -13,6 +13,8 @@ import { join } from 'node:path'
 import { createMemoryStore } from '../src/main/memory/store'
 import { createMemoryRetriever } from '../src/main/memory/retriever'
 import { createMemoryExtractor } from '../src/main/memory/extractor'
+import { resolveEmbeddingConfig } from '../src/main/memory/embedding'
+import { DEFAULT_SETTINGS, type AppSettings } from '../src/shared/types'
 import type { MemoryFact } from '../src/main/memory/types'
 
 void test('memory store migrates v2 facts to v4 user facts', (t) => {
@@ -462,3 +464,102 @@ function fact(
     embedding: overrides.embedding,
   }
 }
+
+void test('resolveEmbeddingConfig applies provider-specific fallbacks and rejects incomplete configs', () => {
+  assert.deepEqual(
+    resolveEmbeddingConfig({
+      ...DEFAULT_SETTINGS,
+      provider: 'openai',
+      openaiApiKey: 'sk-openai',
+      embeddingApiKey: '',
+      embeddingBaseURL: '',
+    }),
+    { apiKey: 'sk-openai', baseURL: 'https://api.openai.com/v1' },
+  )
+  assert.deepEqual(
+    resolveEmbeddingConfig({
+      ...DEFAULT_SETTINGS,
+      provider: 'openai',
+      openaiApiKey: 'sk-openai',
+      embeddingApiKey: 'sk-embed',
+      embeddingBaseURL: 'https://embed.example/v1',
+    }),
+    { apiKey: 'sk-embed', baseURL: 'https://embed.example/v1' },
+  )
+  assert.equal(
+    resolveEmbeddingConfig({
+      ...DEFAULT_SETTINGS,
+      provider: 'openai',
+      openaiApiKey: '',
+      apiKey: 'sk-custom-should-not-leak',
+      embeddingApiKey: '',
+      embeddingBaseURL: '',
+    }),
+    null,
+  )
+
+  assert.deepEqual(
+    resolveEmbeddingConfig({
+      ...DEFAULT_SETTINGS,
+      provider: 'custom',
+      apiKey: 'sk-custom',
+      baseURL: 'https://custom.example/v1',
+      embeddingApiKey: '',
+      embeddingBaseURL: '',
+    }),
+    { apiKey: 'sk-custom', baseURL: 'https://custom.example/v1' },
+  )
+  assert.equal(
+    resolveEmbeddingConfig({
+      ...DEFAULT_SETTINGS,
+      provider: 'custom',
+      apiKey: 'sk-custom',
+      baseURL: '',
+      embeddingApiKey: '',
+      embeddingBaseURL: '',
+    }),
+    null,
+  )
+
+  for (const provider of ['anthropic', 'google'] as const) {
+    const withProviderKeys: AppSettings = {
+      ...DEFAULT_SETTINGS,
+      provider,
+      openaiApiKey: 'sk-openai',
+      anthropicApiKey: 'sk-anthropic',
+      geminiApiKey: 'sk-gemini',
+      apiKey: 'sk-custom',
+      baseURL: 'https://custom.example/v1',
+      embeddingApiKey: '',
+      embeddingBaseURL: '',
+    }
+    assert.equal(resolveEmbeddingConfig(withProviderKeys), null)
+    assert.equal(
+      resolveEmbeddingConfig({
+        ...DEFAULT_SETTINGS,
+        provider,
+        embeddingApiKey: 'sk-embed',
+        embeddingBaseURL: '',
+      }),
+      null,
+    )
+    assert.equal(
+      resolveEmbeddingConfig({
+        ...DEFAULT_SETTINGS,
+        provider,
+        embeddingApiKey: '',
+        embeddingBaseURL: 'https://embed.example/v1',
+      }),
+      null,
+    )
+    assert.deepEqual(
+      resolveEmbeddingConfig({
+        ...DEFAULT_SETTINGS,
+        provider,
+        embeddingApiKey: 'sk-embed',
+        embeddingBaseURL: 'https://embed.example/v1',
+      }),
+      { apiKey: 'sk-embed', baseURL: 'https://embed.example/v1' },
+    )
+  }
+})

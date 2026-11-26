@@ -1,50 +1,13 @@
 import { useCallback, useEffect } from 'react'
 import type { ConversationUpdate } from '../../shared/conversation'
 import { useChatStore } from '../store/chatStore'
-import {
-  isAcceptedConversationUpdate,
-} from '../store/webpageAuthorization'
 
 export function useChat() {
   useEffect(() => {
     let disposed = false
-    const expressionTimers = new Set<ReturnType<typeof setTimeout>>()
 
     const applyUpdate = (update: ConversationUpdate): void => {
-      const store = useChatStore.getState()
-      const previousConversation = store.conversation
-      const previousRunId = previousConversation.snapshot.run?.runId
-      store.applyConversationUpdate(update)
-      const canonical = useChatStore.getState()
-      if (
-        !isAcceptedConversationUpdate(
-          previousConversation,
-          canonical.conversation,
-          update,
-        )
-      ) {
-        return
-      }
-      const acceptedSnapshot = canonical.conversation.snapshot
-
-      if (
-        acceptedSnapshot.run === null
-        && previousRunId
-        && !acceptedSnapshot.failure
-      ) {
-        const terminalRevision = acceptedSnapshot.revision
-        const timer = setTimeout(() => {
-          expressionTimers.delete(timer)
-          const current = useChatStore.getState()
-          if (
-            !current.isStreaming
-            && current.conversation.snapshot.revision === terminalRevision
-          ) {
-            current.setExpression('idle')
-          }
-        }, 2_000)
-        expressionTimers.add(timer)
-      }
+      useChatStore.getState().applyConversationUpdate(update)
     }
 
     const unsubscribe = window.api.onConversationUpdate(applyUpdate)
@@ -56,8 +19,6 @@ export function useChat() {
     return () => {
       disposed = true
       unsubscribe()
-      for (const timer of expressionTimers) clearTimeout(timer)
-      expressionTimers.clear()
     }
   }, [])
 
