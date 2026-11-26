@@ -1,27 +1,32 @@
 {
   "name": "ai-companion",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "author": "kkwz-1 <297120789+kkwz-1@users.noreply.github.com>",
-  "description": "桌面 AI 虚拟伙伴 - 陪你聊天、帮你搜索",
-  "main": "./out/main/index.js",
+  "description": "基于 Pi 的简约桌面 Agent",
+  "main": "./out/main/index.mjs",
   "scripts": {
-    "postinstall": "install-electron --no",
-    "dev": "electron-vite dev",
+    "postinstall": "install-electron --no && node scripts/prepare-pi.mjs",
+    "dev": "npm run prepare:tools && electron-vite dev",
     "typecheck:node": "tsc --noEmit --project tsconfig.node.json",
     "typecheck:web": "tsc --noEmit --project tsconfig.web.json",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
     "lint": "eslint .",
-    "test:compile": "tsc --project tsconfig.test.json",
-    "test": "npm run test:compile && node --test \".cache/tests/tests/*.test.js\"",
+    "test:compile": "tsc --noEmit --project tsconfig.test.json && node scripts/compile-tests.mjs",
+    "test": "npm run test:compile && node --test \".cache/test-bundles/*.test.mjs\"",
     "check": "npm run lint && npm run typecheck && npm run test",
     "verify:preloads": "node scripts/verify-preload-bundles.mjs",
-    "build": "npm run check && electron-vite build && npm run verify:preloads",
+    "build": "npm run check && npm run prepare:tools && electron-vite build && npm run verify:preloads",
     "preview": "electron-vite preview",
     "checksums": "node scripts/generate-checksums.mjs",
-    "package": "npm run build && electron-builder --win --x64 && npm run checksums"
+    "package": "npm run build && electron-builder --win --x64 && npm run checksums",
+    "prepare:tools": "node scripts/prepare-pi.mjs && node scripts/prepare-tools.mjs",
+    "smoke:electron": "electron scripts/smoke-electron.mjs"
   },
   "dependencies": {
-    "openai": "4.104.0"
+    "@earendil-works/pi-ai": "0.85.1",
+    "@earendil-works/pi-coding-agent": "0.85.1",
+    "openai": "4.104.0",
+    "typebox": "1.3.7"
   },
   "devDependencies": {
     "@eslint/js": "9.39.1",
@@ -33,6 +38,7 @@
     "electron": "42.7.1",
     "electron-builder": "25.1.8",
     "electron-vite": "2.3.0",
+    "esbuild": "0.21.5",
     "eslint": "9.39.1",
     "eslint-plugin-react-hooks": "7.1.1",
     "pixi-live2d-display": "0.4.0",
@@ -78,11 +84,27 @@
       },
       {
         "from": "scripts/voice_requirements.txt",
-        "to": "voice/requirements.txt"
+        "to": "voice/voice_requirements.txt"
+      },
+      {
+        "from": "scripts/setup-voice.ps1",
+        "to": "voice/setup-voice.ps1"
+      },
+      {
+        "from": "scripts/voice_setup.py",
+        "to": "voice/voice_setup.py"
       },
       {
         "from": "docs/VOICE.md",
         "to": "docs/VOICE.md"
+      },
+      {
+        "from": ".cache/pi-tools/bin",
+        "to": "pi-tools/bin"
+      },
+      {
+        "from": ".cache/pi-tools/licenses",
+        "to": "pi-tools/licenses"
       }
     ],
     "win": {

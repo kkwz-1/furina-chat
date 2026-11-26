@@ -1,9 +1,16 @@
 import React, { useState, useEffect } from 'react'
+import ModelSettings from './ModelSettings'
 import { useChatStore } from '../../store/chatStore'
 import type {
   SettingsSecurityError,
+  SettingsView,
   SettingsUpdate,
 } from '../../../shared/settings'
+import type {
+  VoiceHealthReport,
+  VoiceRuntimeSource,
+} from '../../../shared/voice-environment'
+import type { VoiceDiagnosticsReport } from '../../../shared/voice-diagnostics'
 
 interface SettingsDialogProps {
   isOpen: boolean
@@ -11,10 +18,10 @@ interface SettingsDialogProps {
 }
 
 const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
-  const [baseURL, setBaseURL] = useState('')
-  const [apiKey, setApiKey] = useState('')
+  const [settingsView, setSettingsView] = useState<SettingsView>()
+  const [modelUpdate, setModelUpdate] = useState<SettingsUpdate>({})
+  const [companionEnabled, setCompanionEnabled] = useState(false)
   const [tavilyApiKey, setTavilyApiKey] = useState('')
-  const [model, setModel] = useState('')
   const [characterName, setCharacterName] = useState('')
   const [memoryEnabled, setMemoryEnabled] = useState(false)
   const [embeddingEnabled, setEmbeddingEnabled] = useState(false)
@@ -47,10 +54,8 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
   const [voiceQuietHoursStart, setVoiceQuietHoursStart] = useState(23)
   const [voiceQuietHoursEnd, setVoiceQuietHoursEnd] = useState(8)
   const [voiceSilenceMinutes, setVoiceSilenceMinutes] = useState(10)
-  const [hasApiKey, setHasApiKey] = useState(false)
   const [hasTavilyApiKey, setHasTavilyApiKey] = useState(false)
   const [hasEmbeddingApiKey, setHasEmbeddingApiKey] = useState(false)
-  const [clearApiKey, setClearApiKey] = useState(false)
   const [clearTavilyApiKey, setClearTavilyApiKey] = useState(false)
   const [clearEmbeddingApiKey, setClearEmbeddingApiKey] = useState(false)
   const [securityError, setSecurityError] =
@@ -58,14 +63,21 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
   const [saved, setSaved] = useState(false)
   const [testing, setTesting] = useState<Record<string, boolean>>({})
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; message: string } | undefined>>({})
+  const [voiceRuntimeSource, setVoiceRuntimeSource] =
+    useState<VoiceRuntimeSource>('none')
+  const [voiceHealth, setVoiceHealth] =
+    useState<VoiceHealthReport>()
+  const [voiceDiagnostics, setVoiceDiagnostics] =
+    useState<VoiceDiagnosticsReport>({ sessions: [] })
+  const [probingVoice, setProbingVoice] = useState(false)
+  const [copiedVoiceReport, setCopiedVoiceReport] = useState(false)
 
   useEffect(() => {
     if (isOpen) {
       void window.api.getSettings().then((s) => {
-        setBaseURL(s.baseURL || '')
-        setApiKey('')
+        setSettingsView(s)
+        setCompanionEnabled(s.companionEnabled)
         setTavilyApiKey('')
-        setModel(s.model || '')
         setCharacterName('芙宁娜')
         setMemoryEnabled(s.memoryEnabled ?? false)
         setEmbeddingEnabled(s.embeddingEnabled ?? false)
@@ -97,10 +109,11 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
         setVoiceQuietHoursStart(s.voiceQuietHoursStart ?? 23)
         setVoiceQuietHoursEnd(s.voiceQuietHoursEnd ?? 8)
         setVoiceSilenceMinutes(s.voiceSilenceMinutes ?? 10)
-        setHasApiKey(s.hasApiKey)
+        setVoiceRuntimeSource(s.voiceRuntimeSource ?? 'none')
+        setVoiceHealth(undefined)
+        setVoiceDiagnostics({ sessions: [] })
         setHasTavilyApiKey(s.hasTavilyApiKey)
         setHasEmbeddingApiKey(s.hasEmbeddingApiKey)
-        setClearApiKey(false)
         setClearTavilyApiKey(false)
         setClearEmbeddingApiKey(false)
         setSecurityError(s.securityError)
@@ -113,7 +126,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
     setTestResults((r) => ({ ...r, [service]: undefined }))
     try {
       const result = await window.api.testConnection(
-        { apiKey, baseURL, model, tavilyApiKey, embeddingEnabled, embeddingModel, embeddingApiKey, embeddingBaseURL },
+        { ...modelUpdate, tavilyApiKey, embeddingEnabled, embeddingModel, embeddingApiKey, embeddingBaseURL },
         service,
       )
       setTestResults((r) => ({ ...r, [service]: result }))
@@ -126,7 +139,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
 
   const handleSave = async () => {
     const update: SettingsUpdate = {
-      baseURL, model, characterName, memoryEnabled,
+      ...modelUpdate, companionEnabled, characterName, memoryEnabled,
       embeddingEnabled, embeddingModel, embeddingBaseURL, vectorWeight,
       ttsEnabled, ttsEngine, gptSovitsWorkPath, gptModelPath, sovitsModelPath, textLang,
       genieTtsWorkPath, onnxModelDir,
@@ -135,31 +148,73 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
       voiceComputeType, voiceLanguage,
       voiceProactivityEnabled, voiceDoNotDisturb,
       voiceQuietHoursStart, voiceQuietHoursEnd, voiceSilenceMinutes,
-      clearApiKey, clearTavilyApiKey, clearEmbeddingApiKey,
+      clearTavilyApiKey, clearEmbeddingApiKey,
     }
-    if (apiKey.trim()) update.apiKey = apiKey.trim()
     if (tavilyApiKey.trim()) update.tavilyApiKey = tavilyApiKey.trim()
     if (embeddingApiKey.trim()) {
       update.embeddingApiKey = embeddingApiKey.trim()
     }
 
     const result = await window.api.setSettings(update)
-    setHasApiKey(result.hasApiKey)
     setHasTavilyApiKey(result.hasTavilyApiKey)
     setHasEmbeddingApiKey(result.hasEmbeddingApiKey)
     setSecurityError(result.securityError)
+    setSettingsView(result)
     if (result.securityError) return
 
-    setApiKey('')
     setTavilyApiKey('')
     setEmbeddingApiKey('')
-    setClearApiKey(false)
     setClearTavilyApiKey(false)
     setClearEmbeddingApiKey(false)
     // 同步内存中的角色名，标题栏/铭牌立即生效（无需重启）
-    useChatStore.setState({ characterName })
+    useChatStore.setState({ characterName, companionEnabled })
     setSaved(true)
     setTimeout(() => setSaved(false), 2000)
+  }
+
+  const handleVoiceProbe = async () => {
+    if (probingVoice) return
+    setProbingVoice(true)
+    setVoiceHealth(undefined)
+    try {
+      const report = await window.api.probeVoiceEnvironment()
+      setVoiceHealth(report)
+      setVoiceRuntimeSource(report.source)
+      setVoiceDiagnostics(await window.api.getVoiceDiagnostics())
+    } catch {
+      setVoiceHealth({
+        status: 'blocked',
+        source: voiceRuntimeSource,
+        checkedAt: Date.now(),
+        runtime: {
+          source: voiceRuntimeSource,
+          pythonPath: voicePythonPath,
+          modelPath: voiceModelPath,
+          device: voiceDevice,
+          computeType: voiceComputeType,
+          language: voiceLanguage,
+        },
+        checks: [{
+          id: 'configuration',
+          status: 'fail',
+          message: '语音环境检测未能完成。',
+        }],
+      })
+    } finally {
+      setProbingVoice(false)
+    }
+  }
+
+  const copyVoiceReport = async () => {
+    if (!voiceHealth) return
+    await navigator.clipboard.writeText(
+      JSON.stringify({
+        environment: voiceHealth,
+        diagnostics: voiceDiagnostics,
+      }, null, 2),
+    )
+    setCopiedVoiceReport(true)
+    setTimeout(() => setCopiedVoiceReport(false), 1500)
   }
 
   if (!isOpen) return null
@@ -191,28 +246,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
               </p>
             </div>
           )}
-          <InputField
-            label="API 地址" value={baseURL} onChange={setBaseURL}
-            placeholder="https://api.deepseek.com/v1" hint="API 服务端点，兼容 OpenAI 格式即可"
-          />
-          <InputField
-            label="API Key" value={apiKey}
-            onChange={(value) => {
-              setApiKey(value)
-              if (value) setClearApiKey(false)
-            }}
-            placeholder={hasApiKey ? '已安全保存；留空保持不变' : 'sk-...'}
-            type="password"
-            hint={clearApiKey
-              ? '保存后将删除已保存的 API Key'
-              : hasApiKey
-                ? '密钥由 Windows 安全存储加密；输入新值可替换'
-                : '密钥只会加密保存在本机'}
-            configured={hasApiKey}
-            clearPending={clearApiKey}
-            onClear={() => setClearApiKey((value) => !value)}
-            onTest={() => { void handleTest('chat') }} testing={testing['chat']} testResult={testResults['chat']}
-          />
+          {settingsView && <ModelSettings settings={settingsView} onChange={setModelUpdate} />}
           <InputField
             label="Tavily API Key" value={tavilyApiKey}
             onChange={(value) => {
@@ -231,10 +265,9 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
             onClear={() => setClearTavilyApiKey((value) => !value)}
             onTest={() => { void handleTest('tavily') }} testing={testing['tavily']} testResult={testResults['tavily']}
           />
-          <InputField
-            label="模型名称" value={model} onChange={setModel}
-            placeholder="deepseek-v4-pro" hint="完整的模型 ID，如 deepseek-v4-pro、deepseek-v4-flash"
-          />
+          <ToggleField label="启用陪伴模式" checked={companionEnabled} onChange={setCompanionEnabled} />
+          <p className="text-[10px] text-surface-400">开启后可新建独立的陪伴会话，使用角色、记忆、语音和桌宠。</p>
+          {companionEnabled && <div className="space-y-4">
           <div>
             <p className="text-[11px] font-medium text-surface-500 dark:text-surface-400">
               角色
@@ -432,6 +465,94 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
               本地实时语音
             </p>
             <div className="space-y-3">
+              <div className="rounded-lg border border-surface-200 bg-surface-50 p-3 dark:border-surface-700/50 dark:bg-surface-800/40">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-[11px] font-medium text-surface-700 dark:text-surface-200">
+                      本地语音检测
+                    </p>
+                    <p className="mt-0.5 text-[10px] text-surface-400 dark:text-surface-500">
+                      配置来源：{{
+                        settings: '手工设置',
+                        manifest: '自动发现的 runtime.json',
+                        none: '未配置',
+                      }[voiceRuntimeSource]}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => { void handleVoiceProbe() }}
+                    disabled={probingVoice}
+                    className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-1.5 text-[10px] font-medium text-cyan-600 transition-colors hover:bg-cyan-500/20 disabled:cursor-wait disabled:opacity-60 dark:text-cyan-400"
+                  >
+                    {probingVoice ? '正在加载模型…' : '保存后完整检测'}
+                  </button>
+                </div>
+                {voiceHealth && (
+                  <div className="mt-3 space-y-1.5">
+                    <p className={`text-[10px] font-medium ${
+                      voiceHealth.status === 'ready'
+                        ? 'text-emerald-500'
+                        : voiceHealth.status === 'degraded'
+                          ? 'text-amber-500'
+                          : 'text-red-500'
+                    }`}>
+                      {{
+                        ready: '环境可用',
+                        degraded: '环境可用，但存在降级项',
+                        blocked: '环境不可用',
+                      }[voiceHealth.status]}
+                    </p>
+                    {voiceHealth.checks.map((check) => (
+                      <p
+                        key={check.id}
+                        className="text-[10px] text-surface-500 dark:text-surface-400"
+                      >
+                        <span className={
+                          check.status === 'pass'
+                            ? 'text-emerald-500'
+                            : check.status === 'warn'
+                              ? 'text-amber-500'
+                              : 'text-red-500'
+                        }>
+                          {check.status === 'pass' ? '✓' : check.status === 'warn' ? '!' : '×'}
+                        </span>{' '}
+                        {check.message}
+                      </p>
+                    ))}
+                    {voiceDiagnostics.sessions.length > 0 && (
+                      <div className="mt-2 border-t border-surface-200 pt-2 dark:border-surface-700/50">
+                        <p className="mb-1 text-[10px] font-medium text-surface-600 dark:text-surface-300">
+                          最近话语延迟
+                        </p>
+                        {voiceDiagnostics.sessions.slice(-3).reverse().map((session) => (
+                          <div
+                            key={session.utteranceId}
+                            className="grid grid-cols-3 gap-1 text-[9px] text-surface-500 dark:text-surface-400"
+                          >
+                            <span className={session.targets.interruptStop === 'fail' ? 'text-red-500' : ''}>
+                              打断 {session.interruptStopLatencyMs === undefined ? '—' : `${session.interruptStopLatencyMs}ms`}
+                            </span>
+                            <span className={session.targets.segmentation === 'fail' ? 'text-red-500' : ''}>
+                              分段 {session.segmentationMs === undefined ? '—' : `${session.segmentationMs}ms`}
+                            </span>
+                            <span className={session.targets.firstAudio === 'fail' ? 'text-red-500' : ''}>
+                              首音 {session.firstAudioLatencyMs === undefined ? '—' : `${session.firstAudioLatencyMs}ms`}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => { void copyVoiceReport() }}
+                      className="pt-1 text-[10px] text-cyan-600 hover:underline dark:text-cyan-400"
+                    >
+                      {copiedVoiceReport ? '已复制' : '复制诊断报告'}
+                    </button>
+                  </div>
+                )}
+              </div>
               <InputField
                 label="Python 路径"
                 value={voicePythonPath}
@@ -526,6 +647,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
               默认 20 分钟冷却、每小时最多两次；转写、生成、播放或授权期间不会主动开口。
             </p>
           </div>
+          </div>}
         </div>
 
         {/* Footer */}

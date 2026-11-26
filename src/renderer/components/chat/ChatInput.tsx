@@ -14,7 +14,9 @@ const ChatInput: React.FC<ChatInputProps> = ({
 }) => {
   const [text, setText] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const characterName = useChatStore((s) => s.characterName)
+  const companion = useChatStore(s => s.conversation.snapshot.mode === 'companion')
+  const sessionId = useChatStore(s => s.activeSessionId)
+  useEffect(() => { setText('') }, [sessionId])
 
   useEffect(() => {
     const el = textareaRef.current
@@ -37,7 +39,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
         e.preventDefault()
         handleSend()
       }
@@ -53,7 +55,8 @@ const ChatInput: React.FC<ChatInputProps> = ({
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={`给${characterName}发消息...`}
+          placeholder={companion ? '和芙宁娜聊聊…' : '描述你希望完成的任务…'}
+          maxLength={8000}
           rows={1}
           disabled={isStreaming}
           className="flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-surface-900 dark:text-white placeholder-surface-400 dark:placeholder-surface-500 focus:outline-none disabled:opacity-50"

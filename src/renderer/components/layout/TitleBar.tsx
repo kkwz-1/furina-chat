@@ -8,7 +8,7 @@ interface TitleBarProps {
 const TitleBar: React.FC<TitleBarProps> = ({ onToggleSidebar }) => {
   const theme = useChatStore((s) => s.theme)
   const setTheme = useChatStore((s) => s.setTheme)
-  const characterName = useChatStore((s) => s.characterName)
+  const characterName = useChatStore(s => s.conversation.snapshot.mode === 'companion' ? s.characterName : 'Furina · Agent')
 
   return (
     <div className="drag-region flex items-center justify-between h-9 px-3 bg-surface-50 dark:bg-surface-950 border-b border-surface-200 dark:border-surface-800/50 select-none">

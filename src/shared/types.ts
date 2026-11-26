@@ -14,8 +14,11 @@ export interface Message {
 export interface ToolCall {
   id: string
   name: string
-  arguments: Record<string, string>
+  arguments: Record<string, unknown>
   result?: string
+  diff?: string
+  exitCode?: number
+  durationMs?: number
   status: 'pending' | 'running' | 'done' | 'error'
 }
 
@@ -34,6 +37,14 @@ export type AIStatus = 'idle' | 'sending' | 'streaming' | 'tool_calling' | 'erro
 
 // ===== 设置 =====
 export interface AppSettings {
+  provider: 'custom' | 'openai' | 'anthropic' | 'google'
+  openaiModel: string
+  anthropicModel: string
+  geminiModel: string
+  openaiApiKey?: string
+  anthropicApiKey?: string
+  geminiApiKey?: string
+  companionEnabled: boolean
   apiKey: string
   tavilyApiKey: string
   characterName: string
@@ -77,6 +88,14 @@ export interface AppSettings {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  provider: 'custom',
+  openaiModel: '',
+  anthropicModel: '',
+  geminiModel: '',
+  openaiApiKey: '',
+  anthropicApiKey: '',
+  geminiApiKey: '',
+  companionEnabled: false,
   apiKey: '',
   tavilyApiKey: '',
   characterName: '芙宁娜',
@@ -137,6 +156,8 @@ export interface StepResult {
 
 // ===== IPC 频道 =====
 export const IPC_CHANNELS = {
+  WORKSPACE_CHOOSE: 'workspace:choose',
+  MODELS_LIST: 'models:list',
   // ConversationRuntime command/snapshot interface
   CONVERSATION_EXECUTE: 'conversation:execute',
   CONVERSATION_SNAPSHOT: 'conversation:snapshot',
@@ -154,6 +175,8 @@ export const IPC_CHANNELS = {
   SETTINGS_GET: 'settings:get',
   SETTINGS_SET: 'settings:set',
   SETTINGS_TEST_CONNECTION: 'settings:test-connection',
+  VOICE_ENVIRONMENT_PROBE: 'voice:environment-probe',
+  VOICE_DIAGNOSTICS_GET: 'voice:diagnostics-get',
   HISTORY_LIST: 'history:list',
   HISTORY_LOAD: 'history:load',
   HISTORY_DELETE: 'history:delete',

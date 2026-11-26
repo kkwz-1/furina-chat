@@ -28,6 +28,8 @@ export function useVoiceCapture() {
     const current = resources.current
     resources.current = null
     if (!current) return
+    for (const track of current.stream.getTracks()) track.onended = null
+    current.context.onstatechange = null
     current.worklet.port.postMessage({ type: 'stop' })
     current.worklet.disconnect()
     current.source.disconnect()
@@ -40,7 +42,11 @@ export function useVoiceCapture() {
   useEffect(() => {
     let disposed = false
     const unsubscribe = window.api.onCompanionUpdate(({ snapshot: next }) => {
-      if (!disposed) setSnapshot(next)
+      if (disposed) return
+      setSnapshot(next)
+      if (!next.voiceEnabled && resources.current) {
+        void stopCapture()
+      }
     })
     void window.api.getCompanionSnapshot().then((next) => {
       if (!disposed) setSnapshot(next)
@@ -52,11 +58,22 @@ export function useVoiceCapture() {
     }
   }, [stopCapture])
 
+  const reportCaptureFailure = useCallback(async (
+    reason: 'permission_denied' | 'device_lost' | 'audio_context_failed',
+  ) => {
+    await stopCapture()
+    const result = await window.api.reportVoiceCaptureFailure(reason)
+    setSnapshot(result.snapshot)
+    return result
+  }, [stopCapture])
+
   const enable = useCallback(async () => {
     const result = await window.api.enableVoice()
     setSnapshot(result.snapshot)
     if (!result.ok) return result
 
+    let pendingStream: MediaStream | null = null
+    let pendingContext: AudioContext | null = null
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -67,6 +84,7 @@ export function useVoiceCapture() {
         },
         video: false,
       })
+      pendingStream = stream
       let context: AudioContext
       try {
         context = new AudioContext({
@@ -76,6 +94,7 @@ export function useVoiceCapture() {
       } catch {
         context = new AudioContext({ latencyHint: 'interactive' })
       }
+      pendingContext = context
       await context.audioWorklet.addModule(
         './voice/pcm-capture.worklet.js',
       )
@@ -118,14 +137,37 @@ export function useVoiceCapture() {
         sink,
         transport: transport.port1,
       }
+      pendingStream = null
+      pendingContext = null
+      for (const track of stream.getTracks()) {
+        track.onended = () => {
+          if (resources.current?.stream !== stream) return
+          void reportCaptureFailure('device_lost')
+        }
+      }
+      context.onstatechange = () => {
+        if (
+          resources.current?.context !== context
+          || context.state !== 'suspended'
+        ) {
+          return
+        }
+        void context.resume().catch(() => {
+          void reportCaptureFailure('audio_context_failed')
+        })
+      }
       return result
     } catch (error) {
+      pendingStream?.getTracks().forEach((track) => track.stop())
+      await pendingContext?.close().catch(() => {})
       await stopCapture()
-      const disabled = await window.api.disableVoice()
-      setSnapshot(disabled.snapshot)
+      const failed = await window.api.reportVoiceCaptureFailure(
+        classifyCaptureFailure(error),
+      )
+      setSnapshot(failed.snapshot)
       throw error
     }
-  }, [stopCapture])
+  }, [reportCaptureFailure, stopCapture])
 
   const disable = useCallback(async () => {
     await stopCapture()
@@ -135,4 +177,18 @@ export function useVoiceCapture() {
   }, [stopCapture])
 
   return { snapshot, enable, disable }
+}
+
+function classifyCaptureFailure(
+  error: unknown,
+): 'permission_denied' | 'device_lost' | 'audio_context_failed' {
+  if (error instanceof DOMException) {
+    if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
+      return 'permission_denied'
+    }
+    if (error.name === 'NotFoundError' || error.name === 'NotReadableError') {
+      return 'device_lost'
+    }
+  }
+  return 'audio_context_failed'
 }

@@ -1,4 +1,5 @@
-import { shell } from 'electron'
+import electron from 'electron'
+const { shell } = electron
 import { loadSettings } from '../storage/settings'
 import { stripHtml, extractMainContent } from '../utils/html'
 import { SafeHttpError, safeFetchText } from '../security/safe-http'

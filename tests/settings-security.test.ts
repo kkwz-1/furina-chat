@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   SecretStore,
+  EMPTY_SECRETS,
   type SecretCrypto,
   type StoredSecrets,
 } from '../src/main/storage/secret-store'
@@ -55,6 +56,7 @@ void test('SecretStore persists encrypted secrets and resolves them for main-pro
   const directory = createTemporaryDirectory()
   const filePath = join(directory, 'secrets.dat')
   const secrets: StoredSecrets = {
+    ...EMPTY_SECRETS,
     apiKey: 'sk-main-secret',
     tavilyApiKey: 'tvly-search-secret',
     embeddingApiKey: 'sk-embedding-secret',
@@ -68,6 +70,26 @@ void test('SecretStore persists encrypted secrets and resolves them for main-pro
   assert.equal(persisted.includes(Buffer.from('sk-main-secret')), false)
   assert.equal(persisted.includes(Buffer.from('tvly-search-secret')), false)
   assert.equal(persisted.includes(Buffer.from('sk-embedding-secret')), false)
+})
+
+void test('native provider keys are independent, encrypted, and never returned in settings views', () => {
+  const directory = createTemporaryDirectory()
+  const settingsPath = join(directory, 'settings.json')
+  writeFileSync(settingsPath, JSON.stringify({ baseURL: 'https://example.test/v1', model: 'legacy', apiKey: 'old-key' }))
+  const options = {
+    settingsPath,
+    secretStore: new SecretStore({ filePath: join(directory, 'secrets.dat'), crypto: createFakeCrypto() }),
+  }
+  const store = new SettingsStore(options)
+  assert.equal(store.loadView().provider, 'custom')
+  assert.equal(store.loadView().companionEnabled, false)
+  store.save({ provider: 'anthropic', anthropicModel: 'example-model', anthropicApiKey: 'native-secret' })
+  const restored = new SettingsStore(options)
+  assert.equal(restored.loadResolvedSettings().apiKey, 'old-key')
+  assert.equal(restored.loadResolvedSettings().anthropicApiKey, 'native-secret')
+  assert.equal(restored.loadView().hasAnthropicApiKey, true)
+  assert.equal(JSON.stringify(restored.loadView()).includes('native-secret'), false)
+  assert.equal(readFileSync(settingsPath, 'utf8').includes('native-secret'), false)
 })
 
 void test('SettingsStore migrates legacy plaintext only after encrypting it and exposes a sanitized view', () => {

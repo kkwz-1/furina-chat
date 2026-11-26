@@ -1,4 +1,5 @@
-import { app } from 'electron'
+import electron from 'electron'
+const { app } = electron
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { APP_DATA_DIR } from '../../shared/constants'

@@ -2,6 +2,9 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 export interface StoredSecrets {
+  openaiApiKey?: string
+  anthropicApiKey?: string
+  geminiApiKey?: string
   apiKey: string
   tavilyApiKey: string
   embeddingApiKey: string
@@ -124,6 +127,9 @@ export class SecretStore {
 
 function normalizeSecrets(secrets: StoredSecrets): StoredSecrets {
   return {
+    ...(secrets.openaiApiKey !== undefined ? { openaiApiKey: secrets.openaiApiKey } : {}),
+    ...(secrets.anthropicApiKey !== undefined ? { anthropicApiKey: secrets.anthropicApiKey } : {}),
+    ...(secrets.geminiApiKey !== undefined ? { geminiApiKey: secrets.geminiApiKey } : {}),
     apiKey: typeof secrets.apiKey === 'string' ? secrets.apiKey : '',
     tavilyApiKey:
       typeof secrets.tavilyApiKey === 'string' ? secrets.tavilyApiKey : '',
@@ -138,6 +144,7 @@ function isStoredSecrets(value: unknown): value is StoredSecrets {
   if (!value || typeof value !== 'object') return false
   const candidate = value as Record<string, unknown>
   return (
+    ['openaiApiKey', 'anthropicApiKey', 'geminiApiKey'].every((key) => candidate[key] === undefined || typeof candidate[key] === 'string') &&
     typeof candidate.apiKey === 'string' &&
     typeof candidate.tavilyApiKey === 'string' &&
     typeof candidate.embeddingApiKey === 'string'

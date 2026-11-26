@@ -1,22 +1,22 @@
-# Furina 1.1.1
+# Furina 1.2.0
 
-Furina 是面向 Windows 10/11 x64 的本地桌面 AI 伙伴。主窗口负责聊天与设置，Live2D 只运行在独立桌宠窗口；关闭聊天窗口后程序会驻留托盘。
+Furina 是面向 Windows 10/11 x64 的简约桌面 Agent，以 Pi SDK 为底。主窗口只保留任务列表和对话；角色、Live2D、记忆与语音作为可选陪伴模式，默认关闭。关闭主窗口后程序驻留托盘。
 
-## 1.1.1 重点
+## Pi 版本改造
 
-- 主进程 `ConversationRuntime` 是唯一会话真相：单活动运行、可取消、切换会话自动取消、迟到回调隔离。
-- 严格遵循 OpenAI-compatible 工具调用 transcript：结构化调用保留 provider 原始 ID，并用逐条 `tool` 结果继续对话；历史中的工具卡只用于界面展示。
-- 回复完成或取消后先保存到原会话，再通知界面；取消会保留部分回复并标记“已取消”。
-- API、Tavily 与 Embedding 密钥使用 Windows Electron `safeStorage` 加密；renderer 只能读取“是否已配置”。
-- `fetch_webpage` 阻止私网、loopback、link-local、保留地址与云元数据地址，并限制重定向、时间、类型和解压后大小。
-- AI 每次请求 `open_webpage` 都必须显示完整 URL 并由用户单次确认。
-- 长期记忆新安装默认关闭，旧安装保持原行为；可在设置中关闭或清空全部记忆。
-- TTS 默认关闭，GPT-SoVITS / Genie-TTS 模型均为可选外置资源，不进入安装包。
+- Pi 原生 AgentSession 负责模型调用、工具循环和上下文压缩，SessionManager 保存 JSONL；Furina 托管单活动运行、取消与界面事件。
+- 支持 OpenAI、Anthropic、Gemini 和自定义 OpenAI 兼容端点。各供应商配置与密钥独立，当前运行使用固定快照。
+- 选择目录后可使用 Pi 的 read / write / edit / ls / find / grep / PowerShell；没有工作区时仅开放聊天和网页工具。
+- 文件路径经过真实路径检查，拒绝越界、junction / symlink 逃逸及解析失败。PowerShell 每次显示完整命令与工作目录并单独确认；工作目录不是系统沙箱。
+- 工具活动折叠展示参数、输出、diff、退出码；切换会话会取消旧运行，过期确认不能执行工具。
+- 保留 Tavily 搜索、受限网页读取和单次确认后的浏览器打开。
+- 旧 JSON 历史只读；“导入并继续”仅复制已完成的用户/助手文本到新 Pi 会话。
+- 可选陪伴模式保留本地语音、环境探测、sidecar 单次恢复、延迟诊断、长期记忆和 TTS。主动问候不开放任何工具。
 
 ## 环境
 
 - Windows 10/11 x64
-- Node.js 24
+- Node.js 22.23 或更高版本
 - npm 10 或更高版本
 
 ```powershell
@@ -32,13 +32,15 @@ npm run build
 npm run package
 ```
 
+`prepare:tools` 在开发或构建时下载并校验固定版本的 rg/fd，安装包内置这些程序，运行时离线使用。构建后运行 `npm run smoke:electron`，用隔离配置及本地模拟模型测试完整 Electron 流程，不使用真实 API 密钥。打包后运行 `npm run smoke:electron -- --packaged`，进一步验证实际 ASAR 归档与随包搜索工具。
+
 `check` 依次执行类型感知 ESLint、Node/Web TypeScript 检查和 Node 内置测试。`package` 只构建 Windows x64 的未签名 NSIS 安装包与 portable 包，并根据当前版本为两个产物生成 `dist/SHA256SUMS.txt`。
 
 ## 首次使用
 
-1. 打开“设置”，填写兼容 OpenAI Chat Completions 的 API 地址、模型和密钥。
+1. 打开“设置”，选择供应商、模型和 API Key；自定义供应商额外填写 API 地址。
 2. 需要搜索时另行填写 Tavily API Key。
-3. 长期记忆与 TTS 默认关闭，可按需开启。
+3. 新建任务并按需选择工作区。需要角色和语音时，在设置中启用陪伴模式，然后新建陪伴会话。
 4. 关闭主窗口只会隐藏到托盘；请用托盘“退出”完整结束程序和 TTS 子进程。
 
 模型与 Embedding `baseURL` 可显式配置为 localhost；网页抓取工具不会因此放宽 SSRF 限制。网页抓取坚持 HTML-only 策略，仅接受 `text/html`，包括 `application/xhtml+xml` 在内的其他媒体类型会被拒绝。
@@ -48,19 +50,22 @@ npm run package
 应用数据位于 Electron `userData` 目录下的 `ai-companion` 子目录：
 
 - `settings.json`：非敏感设置与密钥配置状态。
-- `secrets.dat`：由 Windows `safeStorage` 加密的三类密钥。
-- `history/*.json`：聊天历史，本地明文。
+- `secrets.dat`：由 Windows `safeStorage` 加密的供应商、搜索和嵌入密钥。
+- `pi/sessions/*.jsonl`：Pi 原生会话、工具结果与压缩记录，本地明文。
+- `history/*.json`：旧聊天历史，只读保留。
 - `memory.json`：长期记忆，本地明文。
 
 详见 [迁移与隐私说明](docs/PRIVACY_AND_MIGRATION.md)。
 
 ## 实时语音
 
-语音模式默认关闭，并在每次应用启动时保持关闭。启用后，renderer
+语音仅在已启用的陪伴会话中可用，每次应用启动保持关闭。启用后，renderer
 通过 AudioWorklet 持续产生 16 kHz PCM，主进程将其转发给本地
 Silero VAD + faster-whisper sidecar；开口会立即打断旧回复。Python
 和 Whisper 模型需要外置配置，详见 [本地实时语音指南](docs/VOICE.md)。
 本地语音不可用时，文字聊天仍可继续，且不会自动切换到云端 STT。
+推荐先安装 Python 3.11，再运行 `scripts/setup-voice.ps1`；应用会自动发现
+生成的运行时清单，也允许手工设置覆盖。
 
 ## TTS
 

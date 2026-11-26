@@ -1,4 +1,5 @@
-import { app } from 'electron'
+import electron from 'electron'
+const { app } = electron
 import { join, dirname, sep } from 'path'
 import { existsSync } from 'fs'
 

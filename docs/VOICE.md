@@ -6,20 +6,47 @@ Furina 的首版实时语音由 Electron 主程序和一个本地 Python sidecar
 
 ## 环境
 
-- Python 3.10–3.12 x64
-- `pip install -r requirements.txt`
-- 一个 faster-whisper 可读取的本地模型目录
-- CUDA 可选；CPU 使用 `int8`，CUDA 默认使用 `int8_float16`
+- Python 3.11 x64（需要 Python Launcher `py.exe`）
+- CUDA 可选；CPU 使用 `int8`，CUDA 使用 `int8_float16`
+- faster-whisper GPU 路径需要 CUDA 12 cuBLAS 与 cuDNN 9
 
-开发目录中的安装命令：
+## 推荐安装
+
+项目和安装包都提供显式运行的半自动安装脚本。脚本不会安装系统 Python、
+不会修改 CUDA，也不会在应用后台静默下载模型。先安装 Python 3.11 x64，
+然后运行：
 
 ```powershell
-python -m pip install -r scripts/voice_requirements.txt
+powershell -ExecutionPolicy Bypass -File scripts/setup-voice.ps1
 ```
 
-在应用设置中填写 Python 可执行文件和模型目录，然后在聊天窗口打开
-“本地实时语音”。每次应用启动时语音开关都会恢复为关闭，应用不会在
-本地管线不可用时自动上传音频或切换到云端 STT。
+打包后可在应用 `resources/voice` 目录运行同名脚本。它会在
+`%LOCALAPPDATA%\ai-companion\voice-runtime` 创建独立 venv、安装依赖、
+下载 faster-whisper `turbo` 模型并执行真实模型探测。CUDA 探测失败时会
+验证并改用 CPU int8。最终配置写入 `runtime.json`，应用在手工路径为空时
+自动发现。
+
+```powershell
+# 强制 CPU 模式
+powershell -ExecutionPolicy Bypass -File scripts/setup-voice.ps1 -Cpu
+
+# 删除并重建受控的 voice-runtime 目录
+powershell -ExecutionPolicy Bypass -File scripts/setup-voice.ps1 -Repair
+```
+
+如果不使用安装脚本，也可以在应用设置中显式填写 Python 和模型目录；
+显式设置始终优先。每次应用启动时语音开关仍恢复为关闭，本地管线不可用
+时不会上传音频或切换到云端 STT。
+
+## 环境检测与诊断
+
+设置页的“本地语音检测”会实际验证 Python、依赖、模型、CUDA、sidecar
+以及当前 TTS。完整检测可能需要加载模型。应用保存最近 20 次话语的打断、
+分段与首音耗时，并写入最多 5 MB 的轮转 JSONL；报告与日志都不包含 PCM、
+转写文本、提示词或密钥。
+
+sidecar 意外退出时只自动重启一次；麦克风拔出或恢复失败后必须由用户手动
+重新开启语音。
 
 ## 数据与权限
 
@@ -29,6 +56,7 @@ python -m pip install -r scripts/voice_requirements.txt
 - sidecar 只监听随机 loopback 端口，并使用每次启动生成的令牌。
 - 原始 PCM 仅保存在内存中，在完成、取消或失败后释放，不写入磁盘。
 - 历史只保存最终转写。
+- 诊断日志不保存转写正文或原始音频。
 
 ## 默认分段参数
 

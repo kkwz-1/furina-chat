@@ -1,5 +1,5 @@
 import type { AppSettings } from '../../shared/types'
-import { getOrCreateClient } from '../ai/client'
+import { completeText } from '../agent/models'
 import { cleanJsonResponse } from '../utils/text'
 import type {
   CharacterState,
@@ -25,35 +25,9 @@ export async function evolveCharacterState(
 ): Promise<CharacterState> {
   let delta: unknown = { interactionDelta: 1 }
   try {
-    const client = getOrCreateClient(input.settings)
-    const response = await client.chat.completions.create(
-      {
-        model: input.settings.model,
-        messages: [
-          {
-            role: 'system',
-            content:
-              '只返回 JSON 对象。可用字段：'
-              + 'mood(composed/playful/warm/concerned/pensive)、'
-              + 'relationshipDelta(-1/0/1)。'
-              + '只在明显改变关系的共同经历中调整关系；不要输出身份字段。',
-          },
-          {
-            role: 'user',
-            content: JSON.stringify({
-              origin: input.origin,
-              current: input.state,
-              user: input.userText,
-              assistant: input.assistantText,
-            }),
-          },
-        ],
-        temperature: 0.1,
-        max_tokens: 120,
-      },
-      { signal: input.signal },
-    )
-    const text = response.choices[0]?.message?.content?.trim()
+    const text = await completeText(input.settings,
+      '只返回 JSON 对象。字段：mood(composed/playful/warm/concerned/pensive)、relationshipDelta(-1/0/1)。只在明显改变关系的共同经历中调整关系；不要输出身份字段。',
+      JSON.stringify({ origin: input.origin, current: input.state, user: input.userText, assistant: input.assistantText }), input.signal)
     if (text) {
       const parsed = JSON.parse(cleanJsonResponse(text)) as unknown
       delta = {

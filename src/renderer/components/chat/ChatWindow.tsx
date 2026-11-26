@@ -1,10 +1,11 @@
-import React, { useRef, useEffect, useState, useCallback } from 'react'
-import type { Message } from '../../../shared/types'
+import React, { useRef, useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react'
+import type { Message, ToolCall } from '../../../shared/types'
 import MessageBubble from './MessageBubble'
 import ChatInput from './ChatInput'
 import { useChatStore } from '../../store/chatStore'
 import type { PublicFailure } from '../../../shared/conversation'
-import VoiceControls from '../voice/VoiceControls'
+import ToolActivity from './ToolActivity'
+const VoiceControls = lazy(() => import('../voice/VoiceControls'))
 
 interface ChatWindowProps {
   messages: Message[]
@@ -24,7 +25,31 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
   const scrollRef = useRef<HTMLDivElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const [userScrolledUp, setUserScrolledUp] = useState(false)
-  const characterName = useChatStore((s) => s.characterName)
+  const snapshot = useChatStore(s => s.conversation.snapshot)
+  const companionEnabled = useChatStore(s => s.companionEnabled)
+  const companion = snapshot.mode === 'companion'
+  const [workspaceError, setWorkspaceError] = useState('')
+  const chooseWorkspace = async () => {
+    try {
+      const workspacePath = await window.api.chooseWorkspace()
+      if (!workspacePath) return
+      useChatStore.getState().applyConversationResult(await window.api.newSession({ workspacePath, mode: companion ? 'companion' : 'agent' }))
+      setWorkspaceError('')
+    } catch { setWorkspaceError('无法使用该目录，请选择可访问的非磁盘根目录。') }
+  }
+  const importLegacy = async () => useChatStore.getState().applyConversationResult(await window.api.importLegacy(snapshot.sessionId))
+  const items = useMemo(() => {
+    const result: Array<{ key: string; message?: Message; tools?: ToolCall[] }> = []
+    for (const message of messages) {
+      if (message.content || message.isStreaming) result.push({ key: message.id, message })
+      if (message.toolCalls?.length) {
+        const previous = result[result.length - 1]
+        if (previous?.tools) previous.tools.push(...message.toolCalls)
+        else result.push({ key: message.toolCalls[0].id, tools: [...message.toolCalls] })
+      }
+    }
+    return result
+  }, [messages])
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current
@@ -47,6 +72,11 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
 
   return (
     <div className="flex flex-col h-full relative">
+      <div className="flex items-center justify-between gap-3 border-b border-surface-200 px-5 py-3 text-xs text-surface-500 dark:border-surface-800">
+        <span className="truncate" title={snapshot.workspacePath ?? undefined}>{snapshot.legacy ? '旧历史 · 只读' : snapshot.workspacePath ?? '无工作区 · 聊天与网页工具'}</span>
+        {!snapshot.legacy && <button className="shrink-0 text-amber-600 dark:text-amber-400" onClick={() => { void chooseWorkspace() }} title="选择目录并新建任务">{snapshot.workspacePath ? '更换工作区' : '选择工作区'}</button>}
+      </div>
+      {workspaceError && <p role="alert" className="px-5 pt-2 text-xs text-red-400">{workspaceError}</p>}
       {/* 消息区域 */}
       <div
         ref={scrollRef}
@@ -56,13 +86,11 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
         {messages.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full select-none">
 <p className="text-surface-400 dark:text-surface-400 text-sm font-medium">
-             跟{characterName}聊聊
+             {companion ? '和芙宁娜聊聊' : '今天想完成什么？'}
             </p>
           </div>
         ) : (
-          messages.map((msg) => (
-            <MessageBubble key={msg.id} message={msg} />
-          ))
+          items.map(item => item.tools ? <ToolActivity key={item.key} tools={item.tools} /> : <MessageBubble key={item.key} message={item.message!} />)
         )}
         <div ref={bottomRef} />
       </div>
@@ -88,13 +116,16 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
         </div>
       )}
 
-      <VoiceControls />
+      {snapshot.run && <p role="status" className="px-6 text-xs text-surface-400">{snapshot.run.phase === 'cancelling' ? '正在停止…' : snapshot.run.phase === 'authorizing' ? '等待你的确认…' : snapshot.run.phase === 'tool' ? '正在执行工具…' : '正在处理…'}</p>}
+      {companion && companionEnabled && !snapshot.legacy && <Suspense fallback={null}><VoiceControls /></Suspense>}
+      {snapshot.legacy ? <div className="p-5 text-center"><button className="rounded-lg bg-amber-500 px-4 py-2 text-sm text-white" onClick={() => { void importLegacy() }}>导入已完成的文本并继续</button></div> : (
 
       <ChatInput
         onSend={onSend}
         onCancel={onCancel}
         isStreaming={isStreaming}
       />
+      )}
     </div>
   )
 }

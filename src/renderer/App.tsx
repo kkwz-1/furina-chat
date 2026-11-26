@@ -4,6 +4,7 @@ import Sidebar from './components/layout/Sidebar'
 import ChatWindow from './components/chat/ChatWindow'
 import SettingsDialog from './components/settings/SettingsDialog'
 import MemoryViewerDialog from './components/memory/MemoryViewerDialog'
+import ToolAuthorizationDialog from './components/chat/ToolAuthorizationDialog'
 import WebpageAuthorizationDialog from './components/chat/WebpageAuthorizationDialog'
 import { useChat } from './hooks/useChat'
 import { useChatStore } from './store/chatStore'
@@ -37,13 +38,13 @@ const App: React.FC = () => {
     const store = useChatStore.getState()
     window.api.getSettings().then((s) => {
       store.setTheme(s.theme || 'dark')
-      store.setCharacterName('芙宁娜')
+      useChatStore.setState({ characterName: '芙宁娜', companionEnabled: s.companionEnabled })
     }).catch(() => {
       store.setTheme('dark')
     })
   }, [])
 
-  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(true)
   const handleNewSession = useCallback(async () => {
     const result = await window.api.newSession()
     useChatStore.getState().applyConversationResult(result)
@@ -124,6 +125,7 @@ const App: React.FC = () => {
         onClose={handleCloseMemoryViewer}
       />
 
+      <ToolAuthorizationDialog />
       <WebpageAuthorizationDialog
         prompt={webpageAuthorization}
         onRespond={handleWebpageAuthorization}

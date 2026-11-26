@@ -4,22 +4,17 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron'
 import OpenAI from 'openai'
-import type { SettingsUpdate } from '../../shared/settings'
+import type { SettingsUpdate, SettingsView } from '../../shared/settings'
 import { IPC_CHANNELS } from '../../shared/types'
+import type { VoiceHealthReport } from '../../shared/voice-environment'
+import type { VoiceDiagnosticsReport } from '../../shared/voice-diagnostics'
 import {
   loadResolvedSettings,
   loadSettingsView,
   saveSettings,
 } from '../storage/settings'
-import {
-  isValidSessionId,
-  listSessions,
-  loadSession,
-} from '../storage/history'
-import { clearAllFacts, getAllFacts, deleteFact } from '../memory'
-import { checkGenieServerHealth } from '../ai/genie-tts'
-import { checkGptSovitsHealth } from '../ai/gpt-sovits-tts'
-import { getConversationRuntime } from './chat.ipc'
+import { getConversationRuntime, disableOptionalCompanion } from './chat.ipc'
+import { completeText, selectedModel } from '../agent/models'
 import { isTrustedMainFrameSender } from './trust'
 
 const MAX_SETTING_STRING_LENGTH = 32_768
@@ -31,16 +26,39 @@ type MainWindowSource =
 
 export function registerStorageIpc(
   mainWindowSource?: MainWindowSource,
+  onCompanionDisabled?: () => void,
 ): void {
   ipcMain.handle(IPC_CHANNELS.SETTINGS_GET, (event) => {
     assertTrustedMainRenderer(event, mainWindowSource)
-    return loadSettingsView()
+    return viewSettings(loadSettingsView())
   })
 
-  ipcMain.handle(IPC_CHANNELS.SETTINGS_SET, (event, input: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.SETTINGS_SET, async (event, input: unknown) => {
     assertTrustedMainRenderer(event, mainWindowSource)
-    return saveSettings(parseSettingsUpdate(input))
+    const settings = saveSettings(parseSettingsUpdate(input))
+    if (!settings.companionEnabled) {
+      await disableOptionalCompanion()
+      if (getConversationRuntime().snapshot().mode === 'companion' && getConversationRuntime().snapshot().run) await getConversationRuntime().execute({ type: 'cancel', commandId: createCommandId() })
+      onCompanionDisabled?.()
+    }
+    return viewSettings(settings)
   })
+
+  ipcMain.handle(
+    IPC_CHANNELS.VOICE_ENVIRONMENT_PROBE,
+    async (event): Promise<VoiceHealthReport> => {
+      assertTrustedMainRenderer(event, mainWindowSource)
+      const { probeConfiguredVoiceEnvironment } = await import('../voice/production-environment')
+      return probeConfiguredVoiceEnvironment(loadResolvedSettings())
+    },
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.VOICE_DIAGNOSTICS_GET,
+    (event): Promise<VoiceDiagnosticsReport> => {
+      assertTrustedMainRenderer(event, mainWindowSource)
+      return import('../voice/production-diagnostics').then(module => module.getVoiceSessionDiagnostics().snapshot())
+    },
+  )
 
   ipcMain.handle(
     IPC_CHANNELS.SETTINGS_TEST_CONNECTION,
@@ -56,6 +74,9 @@ export function registerStorageIpc(
       const settings = {
         ...saved,
         ...supplied,
+        openaiApiKey: nonEmptyString(supplied.openaiApiKey) || saved.openaiApiKey,
+        anthropicApiKey: nonEmptyString(supplied.anthropicApiKey) || saved.anthropicApiKey,
+        geminiApiKey: nonEmptyString(supplied.geminiApiKey) || saved.geminiApiKey,
         apiKey: nonEmptyString(supplied.apiKey) || saved.apiKey,
         tavilyApiKey:
           nonEmptyString(supplied.tavilyApiKey) ||
@@ -67,22 +88,9 @@ export function registerStorageIpc(
 
       try {
         if (service === 'chat') {
-          if (!settings.apiKey) {
-            return { ok: false, message: '尚未配置 API Key' }
-          }
-
-          const client = new OpenAI({
-            apiKey: settings.apiKey,
-            baseURL: settings.baseURL,
-            timeout: 10_000,
-          })
+          if (!selectedModel(settings).key) return { ok: false, message: '尚未配置 API Key' }
           const start = Date.now()
-          await client.chat.completions.create({
-            model: settings.model,
-            messages: [{ role: 'user', content: 'hi' }],
-            max_tokens: 1,
-            temperature: 0,
-          })
+          await completeText(settings, 'Reply briefly.', 'hi', AbortSignal.timeout(15_000))
           return {
             ok: true,
             message: `连接成功 (${Date.now() - start}ms)`,
@@ -158,6 +166,7 @@ export function registerStorageIpc(
         }
 
         const start = Date.now()
+        const [{ checkGenieServerHealth }, { checkGptSovitsHealth }] = await Promise.all([import('../ai/genie-tts'), import('../ai/gpt-sovits-tts')])
         if (settings.ttsEngine === 'genie') {
           if (await checkGenieServerHealth()) {
             return {
@@ -194,31 +203,8 @@ export function registerStorageIpc(
 
   ipcMain.handle(IPC_CHANNELS.HISTORY_LIST, (event) => {
     assertTrustedMainRenderer(event, mainWindowSource)
-    return listSessions()
+    return getConversationRuntime().listSessions()
   })
-
-  ipcMain.handle(
-    IPC_CHANNELS.HISTORY_LOAD,
-    async (event, sessionId: unknown) => {
-      assertTrustedMainRenderer(event, mainWindowSource)
-      if (
-        typeof sessionId !== 'string'
-        || !isValidSessionId(sessionId)
-      ) {
-        throw new Error('INVALID_HISTORY_REQUEST')
-      }
-      const data = loadSession(sessionId)
-      if (!data) return null
-      const result = await getConversationRuntime().execute({
-        type: 'switchSession',
-        commandId: createCommandId(),
-        sessionId,
-      })
-      return result.ok
-        ? { ...data, messages: result.snapshot.messages }
-        : null
-    },
-  )
 
   ipcMain.handle(
     IPC_CHANNELS.HISTORY_DELETE,
@@ -226,7 +212,7 @@ export function registerStorageIpc(
       assertTrustedMainRenderer(event, mainWindowSource)
       if (
         typeof sessionId !== 'string'
-        || !isValidSessionId(sessionId)
+        || !/^[a-z0-9_-]{1,160}$/i.test(sessionId)
       ) {
         throw new Error('INVALID_HISTORY_REQUEST')
       }
@@ -241,7 +227,7 @@ export function registerStorageIpc(
 
   ipcMain.handle(IPC_CHANNELS.MEMORY_LIST, (event) => {
     assertTrustedMainRenderer(event, mainWindowSource)
-    return getAllFacts()
+    return import('../memory/store').then(module => module.getAllFacts())
   })
 
   ipcMain.handle(
@@ -255,14 +241,13 @@ export function registerStorageIpc(
       ) {
         throw new Error('INVALID_MEMORY_REQUEST')
       }
-      return deleteFact(memoryId)
+      return import('../memory/store').then(module => module.deleteFact(memoryId))
     },
   )
 
   ipcMain.handle(IPC_CHANNELS.MEMORY_CLEAR, (event) => {
     assertTrustedMainRenderer(event, mainWindowSource)
-    clearAllFacts()
-    return true
+    return import('../memory/store').then(module => { module.clearAllFacts(); return true })
   })
 }
 
@@ -315,7 +300,8 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
   if (!isRecord(input)) throw new Error('INVALID_SETTINGS')
   const output: Record<string, unknown> = {}
   const stringKeys = [
-    'apiKey',
+    'apiKey', 'openaiApiKey', 'anthropicApiKey', 'geminiApiKey',
+    'openaiModel', 'anthropicModel', 'geminiModel',
     'tavilyApiKey',
     'characterName',
     'model',
@@ -337,6 +323,7 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
     'voiceLanguage',
   ] as const
   const booleanKeys = [
+    'companionEnabled', 'clearOpenaiApiKey', 'clearAnthropicApiKey', 'clearGeminiApiKey',
     'embeddingEnabled',
     'memoryEnabled',
     'ttsEnabled',
@@ -384,6 +371,10 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
     output[key] = value
   }
 
+  if (Object.prototype.hasOwnProperty.call(input, 'provider')) {
+    if (!['custom', 'openai', 'anthropic', 'google'].includes(String(input.provider))) throw new Error('INVALID_SETTINGS')
+    output.provider = input.provider
+  }
   if (Object.prototype.hasOwnProperty.call(input, 'theme')) {
     if (input.theme !== 'light' && input.theme !== 'dark') {
       throw new Error('INVALID_SETTINGS')
@@ -498,4 +489,10 @@ function connectionFailure(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+async function viewSettings(settings: SettingsView): Promise<SettingsView> {
+  if (!settings.companionEnabled) return settings
+  const { resolveVoiceSettingsView } = await import('../voice/production-environment')
+  return resolveVoiceSettingsView(settings)
 }

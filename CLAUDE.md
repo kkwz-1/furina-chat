@@ -13,11 +13,15 @@
 ## 核心边界
 
 - renderer 只能调用 `send`、`cancel`、`switchSession` 等命令并消费 revisioned snapshot。
-- `ConversationRuntime` 是消息、session、run 和取消状态的唯一所有者。
-- AI、工具、记忆和 TTS 通过 `RunContext` 接收同一个根 `AbortSignal`。
+- Pi `AgentSession` / `SessionManager` 拥有模型、工具循环、压缩与原生 JSONL；`ConversationRuntime` 只托管单活动会话、取消、授权和 revision 事件。
+- 每轮固定供应商、模型和密钥快照；根取消信号传入 Pi、工具及可选陪伴能力。切换会话等待旧运行停止和持久化。
+- 文件工具只访问用户选择且真实路径校验通过的工作区；每条 PowerShell 命令必须单次确认。工作目录不是操作系统沙箱。
+- 陪伴模式默认关闭，角色、语音、记忆按需加载。旧 JSON 历史只读，通过显式导入已完成文本继续。
 - provider 原始错误不得发送到 renderer。
 - 主/桌宠 preload 分离；所有敏感 IPC 都要校验当前主窗口 sender。
 - `fetch_webpage` 必须通过 `safeFetchText`，不能直接使用全局 `fetch`。
+
+修改会话或工具时先读 `docs/ARCHITECTURE.md`；修改密钥或迁移时先读 `docs/PRIVACY_AND_MIGRATION.md`。
 
 ## 工作流
 

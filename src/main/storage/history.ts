@@ -1,5 +1,6 @@
 import type { Message } from '../../shared/types'
-import { app } from 'electron'
+import electron from 'electron'
+const { app } = electron
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import {

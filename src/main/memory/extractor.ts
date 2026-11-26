@@ -1,5 +1,5 @@
 import { loadSettings } from '../storage/settings'
-import { getOrCreateClient } from '../ai/client'
+import { completeText, selectedModel } from '../agent/models'
 import { cleanJsonResponse } from '../utils/text'
 import { computeEmbeddings } from './embedding'
 import {
@@ -147,28 +147,10 @@ export function createMemoryExtractor(
 }
 
 const defaultExtractor = createMemoryExtractor({
-  getSettings: loadSettings,
+  getSettings: () => { const settings = loadSettings(); return { ...settings, apiKey: selectedModel(settings).key } },
   getExtractionState,
   recordExtractionAttempt,
-  generate: async (prompt, model, signal) => {
-    const client = getOrCreateClient()
-    const response = await client.chat.completions.create(
-      {
-        model,
-        messages: [
-          {
-            role: 'system',
-            content: '你是记忆提取器。只返回 JSON 数组，不要输出其他内容。',
-          },
-          { role: 'user', content: prompt },
-        ],
-        temperature: 0.3,
-        max_tokens: 1_024,
-      },
-      { signal },
-    )
-    return response.choices[0]?.message?.content?.trim() || '[]'
-  },
+  generate: (prompt, _model, signal) => completeText(loadSettings(), '你是记忆提取器。只返回 JSON 数组。', prompt, signal),
   embed: computeEmbeddings,
   upsertFacts,
 })

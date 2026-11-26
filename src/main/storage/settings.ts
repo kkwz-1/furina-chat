@@ -1,4 +1,4 @@
-import { app, safeStorage } from 'electron'
+import electron from 'electron'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { APP_DATA_DIR, SETTINGS_FILE } from '../../shared/constants'
@@ -22,8 +22,14 @@ import {
 } from './secret-store'
 
 const MAX_SETTINGS_FILE_BYTES = 1024 * 1024
+const { app, safeStorage } = electron
 
 const NON_SENSITIVE_KEYS = [
+  'provider',
+  'openaiModel',
+  'anthropicModel',
+  'geminiModel',
+  'companionEnabled',
   'characterName',
   'model',
   'baseURL',
@@ -382,6 +388,7 @@ function isValidSettingValue(
   key: (typeof NON_SENSITIVE_KEYS)[number],
   value: unknown,
 ): boolean {
+  if (key === 'provider') return ['custom', 'openai', 'anthropic', 'google'].includes(String(value))
   if (key === 'theme') return value === 'light' || value === 'dark'
   if (key === 'ttsEngine') {
     return value === 'gpt-sovits' || value === 'genie'
@@ -439,6 +446,9 @@ function applySecretUpdate(
   update: SettingsUpdate,
 ): StoredSecrets {
   return {
+    openaiApiKey: update.clearOpenaiApiKey ? '' : replacementOrCurrent(update.openaiApiKey, current.openaiApiKey ?? ''),
+    anthropicApiKey: update.clearAnthropicApiKey ? '' : replacementOrCurrent(update.anthropicApiKey, current.anthropicApiKey ?? ''),
+    geminiApiKey: update.clearGeminiApiKey ? '' : replacementOrCurrent(update.geminiApiKey, current.geminiApiKey ?? ''),
     apiKey: update.clearApiKey
       ? ''
       : replacementOrCurrent(update.apiKey, current.apiKey),
@@ -466,6 +476,9 @@ function replacementOrCurrent(
 
 function extractLegacySecrets(raw: Record<string, unknown>): StoredSecrets {
   return {
+    openaiApiKey: typeof raw.openaiApiKey === 'string' ? raw.openaiApiKey : '',
+    anthropicApiKey: typeof raw.anthropicApiKey === 'string' ? raw.anthropicApiKey : '',
+    geminiApiKey: typeof raw.geminiApiKey === 'string' ? raw.geminiApiKey : '',
     apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
     tavilyApiKey:
       typeof raw.tavilyApiKey === 'string' ? raw.tavilyApiKey : '',
@@ -476,6 +489,9 @@ function extractLegacySecrets(raw: Record<string, unknown>): StoredSecrets {
 
 function extractSecrets(settings: ResolvedAppSettings): StoredSecrets {
   return {
+    openaiApiKey: settings.openaiApiKey,
+    anthropicApiKey: settings.anthropicApiKey,
+    geminiApiKey: settings.geminiApiKey,
     apiKey: settings.apiKey,
     tavilyApiKey: settings.tavilyApiKey,
     embeddingApiKey: settings.embeddingApiKey,
@@ -487,6 +503,10 @@ function mergeLegacySecrets(
   legacy: StoredSecrets,
 ): StoredSecrets {
   return {
+    ...encrypted,
+    openaiApiKey: legacy.openaiApiKey || encrypted.openaiApiKey || '',
+    anthropicApiKey: legacy.anthropicApiKey || encrypted.anthropicApiKey || '',
+    geminiApiKey: legacy.geminiApiKey || encrypted.geminiApiKey || '',
     apiKey: legacy.apiKey || encrypted.apiKey,
     tavilyApiKey: legacy.tavilyApiKey || encrypted.tavilyApiKey,
     embeddingApiKey:
@@ -496,6 +516,7 @@ function mergeLegacySecrets(
 
 function containsSecretFields(raw: Record<string, unknown>): boolean {
   return (
+    ['openaiApiKey', 'anthropicApiKey', 'geminiApiKey'].some((key) => Object.prototype.hasOwnProperty.call(raw, key)) ||
     Object.prototype.hasOwnProperty.call(raw, 'apiKey') ||
     Object.prototype.hasOwnProperty.call(raw, 'tavilyApiKey') ||
     Object.prototype.hasOwnProperty.call(raw, 'embeddingApiKey')
@@ -504,6 +525,7 @@ function containsSecretFields(raw: Record<string, unknown>): boolean {
 
 function hasAnySecret(secrets: StoredSecrets): boolean {
   return Boolean(
+    secrets.openaiApiKey || secrets.anthropicApiKey || secrets.geminiApiKey ||
     secrets.apiKey ||
       secrets.tavilyApiKey ||
       secrets.embeddingApiKey,
@@ -512,6 +534,9 @@ function hasAnySecret(secrets: StoredSecrets): boolean {
 
 function sameSecrets(left: StoredSecrets, right: StoredSecrets): boolean {
   return (
+    left.openaiApiKey === right.openaiApiKey &&
+    left.anthropicApiKey === right.anthropicApiKey &&
+    left.geminiApiKey === right.geminiApiKey &&
     left.apiKey === right.apiKey &&
     left.tavilyApiKey === right.tavilyApiKey &&
     left.embeddingApiKey === right.embeddingApiKey
@@ -547,6 +572,9 @@ function persistedKeyStatus(
   raw: Record<string, unknown>,
 ): SettingsKeyStatus {
   return {
+    hasOpenaiApiKey: raw.hasOpenaiApiKey === true,
+    hasAnthropicApiKey: raw.hasAnthropicApiKey === true,
+    hasGeminiApiKey: raw.hasGeminiApiKey === true,
     hasApiKey: raw.hasApiKey === true,
     hasTavilyApiKey: raw.hasTavilyApiKey === true,
     hasEmbeddingApiKey: raw.hasEmbeddingApiKey === true,
@@ -559,6 +587,10 @@ function hasMissingPersistedSecret(
 ): boolean {
   const persisted = persistedKeyStatus(raw)
   return (
+    (persisted.hasOpenaiApiKey && !secrets.openaiApiKey)
+    || (persisted.hasAnthropicApiKey && !secrets.anthropicApiKey)
+    || (persisted.hasGeminiApiKey && !secrets.geminiApiKey)
+    ||
     (persisted.hasApiKey && secrets.apiKey.length === 0)
     || (
       persisted.hasTavilyApiKey
@@ -573,6 +605,9 @@ function hasMissingPersistedSecret(
 
 function keyStatus(settings: ResolvedAppSettings): SettingsKeyStatus {
   return {
+    hasOpenaiApiKey: Boolean(settings.openaiApiKey),
+    hasAnthropicApiKey: Boolean(settings.anthropicApiKey),
+    hasGeminiApiKey: Boolean(settings.geminiApiKey),
     hasApiKey: settings.apiKey.length > 0,
     hasTavilyApiKey: settings.tavilyApiKey.length > 0,
     hasEmbeddingApiKey: settings.embeddingApiKey.length > 0,
