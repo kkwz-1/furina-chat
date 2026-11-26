@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { AIStatus, Expression, Message } from '../../shared/types'
+import type { AIStatus, Message } from '../../shared/types'
 import type {
   ConversationCommandResult,
   ConversationSnapshot,
@@ -28,14 +28,11 @@ interface ChatState {
   activeSessionId: string
   failure: PublicFailure | null
   status: AIStatus
-  expression: Expression
   isStreaming: boolean
 
   applyConversationUpdate: (update: ConversationUpdate) => void
   applyConversationResult: (result: ConversationCommandResult) => void
   applyConversationSnapshot: (snapshot: ConversationSnapshot) => void
-  removeMessage: (id: string) => void
-  setExpression: (expression: Expression) => void
 
   companionEnabled: boolean
   settingsOpen: boolean
@@ -62,31 +59,7 @@ function statusFor(snapshot: ConversationSnapshot): AIStatus {
   return assistant?.content ? 'streaming' : 'sending'
 }
 
-function expressionFor(
-  previous: ConversationSnapshot,
-  next: ConversationSnapshot,
-): Expression {
-  if (next.run?.phase === 'tool' || next.run?.phase === 'authorizing') {
-    return 'thinking'
-  }
-  if (next.run) {
-    const assistant = next.messages.find(
-      (message) => message.id === next.run?.assistantMessageId,
-    )
-    return assistant?.content ? 'talking' : 'thinking'
-  }
-  if (next.failure) return 'confused'
-  if (previous.run && !next.run) {
-    const assistant = next.messages.find(
-      (message) => message.id === previous.run?.assistantMessageId,
-    )
-    return assistant?.finishReason === 'completed' ? 'happy' : 'idle'
-  }
-  return 'idle'
-}
-
 function synchronizedState(
-  current: ChatState,
   conversation: ConversationClientState,
 ): Partial<ChatState> {
   const snapshot = conversation.snapshot
@@ -96,7 +69,6 @@ function synchronizedState(
     activeSessionId: snapshot.sessionId,
     failure: snapshot.failure,
     status: statusFor(snapshot),
-    expression: expressionFor(current.conversation.snapshot, snapshot),
     isStreaming: snapshot.run !== null,
   }
 }
@@ -107,14 +79,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
   activeSessionId: '',
   failure: null,
   status: 'idle',
-  expression: 'idle',
   isStreaming: false,
 
   applyConversationUpdate: (update) => {
     set((state) => {
       const next = reduceConversationUpdate(state.conversation, update)
       if (next === state.conversation) return state
-      return synchronizedState(state, next)
+      return synchronizedState(next)
     })
   },
   applyConversationResult: (result) => {
@@ -124,18 +95,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
         result,
       )
       if (next === state.conversation) return state
-      return synchronizedState(state, next)
+      return synchronizedState(next)
     })
   },
   applyConversationSnapshot: (snapshot) => {
     get().applyConversationResult({ ok: true, snapshot })
   },
-  removeMessage: (id) => {
-    void window.api.deleteMessage(id).then((result) => {
-      get().applyConversationResult(result)
-    })
-  },
-  setExpression: (expression) => set({ expression }),
 
   companionEnabled: false,
   settingsOpen: false,

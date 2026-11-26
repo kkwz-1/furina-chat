@@ -26,7 +26,12 @@ export async function createRunModel(settings: AppSettings, signal?: AbortSignal
   if (!selected.key || !selected.id) throw new Error('MODEL_NOT_CONFIGURED')
   const runtime = await createModelCatalog()
   if (settings.provider === 'custom') {
-    const endpoint = new URL(settings.baseURL)
+    let endpoint: URL
+    try {
+      endpoint = new URL(settings.baseURL)
+    } catch {
+      throw new Error('INVALID_MODEL_ENDPOINT')
+    }
     if (!['https:', 'http:'].includes(endpoint.protocol) || endpoint.username || endpoint.password) {
       throw new Error('INVALID_MODEL_ENDPOINT')
     }

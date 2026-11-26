@@ -1,11 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PiSessionStore } from '../src/main/agent/sessions'
 
-void test('native sessions preserve workspace and finished legacy text in JSONL', async () => {
+void test('native sessions preserve workspace and finished legacy text in JSONL', async (t) => {
   const directory = await mkdtemp(join('.cache', 'pi-会话 '))
+  t.after(() => rm(directory, { recursive: true, force: true }))
   const workspace = join(directory, '工作区 with spaces')
   await mkdir(workspace)
   const store = new PiSessionStore(directory)
@@ -24,4 +25,36 @@ void test('native sessions preserve workspace and finished legacy text in JSONL'
   const jsonl = await readFile(manager.getSessionFile()!, 'utf8')
   assert.equal((JSON.parse(jsonl.split('\n')[0]) as { type: string }).type, 'session')
   assert.equal(jsonl.includes('未完成'), false)
+})
+
+void test('list does not retain historical SessionManagers and omits switched-away 0-message ghosts', async (t) => {
+  const directory = await mkdtemp(join('.cache', 'pi-list-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const workspace = join(directory, 'ws')
+  await mkdir(workspace)
+
+  const writer = new PiSessionStore(directory)
+  const first = await writer.create(workspace, 'companion')
+  writer.importText(first, [
+    { id: 'u1', role: 'user', content: '第一条消息', timestamp: 10 },
+    { id: 'a1', role: 'assistant', content: '回复一', timestamp: 20, finishReason: 'completed' },
+  ])
+  const ghost = await writer.create(null, 'agent')
+  assert.equal((await writer.list()).some(row => row.id === ghost.getSessionId() && row.title === '新任务'), true)
+
+  // Switching away to a new session drops the unpersisted 0-message ghost session.
+  const active = await writer.create(workspace, 'agent')
+  const writerRows = await writer.list()
+  assert.equal(writerRows.some(row => row.id === ghost.getSessionId()), false)
+  assert.equal(writerRows.some(row => row.id === active.getSessionId()), true)
+  assert.equal(writerRows.some(row => row.id === first.getSessionId()), true)
+
+  // A fresh store listing persisted sessions does not retain SessionManagers in `opened`.
+  const reader = new PiSessionStore(directory)
+  const rows = await reader.list()
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].id, first.getSessionId())
+  assert.equal(rows[0].mode, 'companion')
+  assert.equal(rows[0].title, '第一条消息')
+  assert.equal((reader as unknown as { opened: Map<string, unknown> }).opened.size, 0)
 })
