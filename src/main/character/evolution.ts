@@ -1,6 +1,3 @@
-import type { AppSettings } from '../../shared/types'
-import { completeText } from '../agent/models'
-import { cleanJsonResponse } from '../utils/text'
 import type {
   CharacterMood,
   CharacterState,
@@ -25,15 +22,6 @@ export interface LocalCharacterRulesInput {
 export interface CharacterEvolutionDelta {
   mood?: string
   relationshipDelta?: number
-}
-
-export interface CharacterEvolutionInput {
-  userText: string
-  assistantText: string
-  origin: 'text' | 'voice' | 'proactive'
-  state: Readonly<CharacterState>
-  settings: AppSettings
-  signal: AbortSignal
 }
 
 /**
@@ -68,34 +56,6 @@ export function applyCharacterEvolutionDelta(
     relationshipDelta: candidate.relationshipDelta,
     interactionDelta: 0,
   })
-}
-
-/**
- * @deprecated Prefer synchronous `applyLocalCharacterRules` after each turn
- * combined with batched extraction deltas via `applyCharacterEvolutionDelta`.
- * Kept temporarily for compatibility until conversation integration lands.
- */
-export async function evolveCharacterState(
-  input: CharacterEvolutionInput,
-  store: CharacterStateStore,
-): Promise<CharacterState> {
-  let delta: unknown = { interactionDelta: 1 }
-  try {
-    const text = await completeText(input.settings,
-      '只返回 JSON 对象。字段：mood(composed/playful/warm/concerned/pensive)、relationshipDelta(-1/0/1)。只在明显改变关系的共同经历中调整关系；不要输出身份字段。',
-      JSON.stringify({ origin: input.origin, current: input.state, user: input.userText, assistant: input.assistantText }), input.signal)
-    if (text) {
-      const parsed = JSON.parse(cleanJsonResponse(text)) as unknown
-      delta = {
-        ...(isRecord(parsed) ? parsed : {}),
-        interactionDelta: 1,
-      }
-    }
-  } catch (error) {
-    if (input.signal.aborted) throw error
-    console.warn('[CharacterState] Evolution skipped')
-  }
-  return store.apply(delta)
 }
 
 function resolveLocalMood(
