@@ -25,13 +25,13 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
   const bottomRef = useRef<HTMLDivElement>(null)
   const [userScrolledUp, setUserScrolledUp] = useState(false)
   const snapshot = useChatStore(s => s.conversation.snapshot)
-  const companion = snapshot.mode === 'companion'
+  const focusMode = useChatStore(s => s.focusMode)
   const [workspaceError, setWorkspaceError] = useState('')
   const chooseWorkspace = async () => {
     try {
       const workspacePath = await window.api.chooseWorkspace()
       if (!workspacePath) return
-      useChatStore.getState().applyConversationResult(await window.api.newSession({ workspacePath, mode: companion ? 'companion' : 'agent' }))
+      useChatStore.getState().applyConversationResult(await window.api.newSession({ workspacePath }))
       setWorkspaceError('')
     } catch { setWorkspaceError('无法使用该目录，请选择可访问的非磁盘根目录。') }
   }
@@ -71,8 +71,15 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
   return (
     <div className="flex flex-col h-full relative">
       <div className="flex items-center justify-between gap-3 border-b border-surface-200 px-5 py-3 text-xs text-surface-500 dark:border-surface-800">
-        <span className="truncate" title={snapshot.workspacePath ?? undefined}>{snapshot.legacy ? '旧历史 · 只读' : snapshot.workspacePath ?? '无工作区 · 聊天与网页工具'}</span>
-        {!snapshot.legacy && <button className="shrink-0 text-amber-600 dark:text-amber-400" onClick={() => { void chooseWorkspace() }} title="选择目录并新建任务">{snapshot.workspacePath ? '更换工作区' : '选择工作区'}</button>}
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="truncate" title={snapshot.workspacePath ?? undefined}>{snapshot.legacy ? '旧历史 · 只读' : snapshot.workspacePath ?? '闲聊 · 联网（未绑定工作区）'}</span>
+          {focusMode && !snapshot.legacy && (
+            <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium bg-cyan-500/15 text-cyan-600 dark:text-cyan-400">
+              专注模式
+            </span>
+          )}
+        </div>
+        {!snapshot.legacy && <button className="shrink-0 text-amber-600 dark:text-amber-400" onClick={() => { void chooseWorkspace() }} title="选择目录并新建对话">{snapshot.workspacePath ? '更换工作区' : '选择工作区'}</button>}
       </div>
       {workspaceError && <p role="alert" className="px-5 pt-2 text-xs text-red-400">{workspaceError}</p>}
       {/* 消息区域 */}
@@ -83,8 +90,8 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
       >
         {messages.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full select-none">
-<p className="text-surface-400 dark:text-surface-400 text-sm font-medium">
-             {companion ? '和芙宁娜聊聊' : '今天想完成什么？'}
+            <p className="text-surface-400 dark:text-surface-400 text-sm font-medium">
+              {focusMode ? '专注模式 · 直接告诉我需要处理的任务或问题' : '和芙宁娜聊聊，或选择工作区一起处理任务'}
             </p>
           </div>
         ) : (

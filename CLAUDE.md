@@ -14,9 +14,10 @@
 
 - renderer 只能调用 `send`、`cancel`、`switchSession` 等命令并消费 revisioned snapshot。
 - Pi `AgentSession` / `SessionManager` 拥有模型、工具循环、压缩与原生 JSONL；`ConversationRuntime` 只托管单活动会话、取消、授权和 revision 事件。
-- 每轮固定供应商、模型和密钥快照；根取消信号传入 Pi、工具及可选陪伴能力。切换会话等待旧运行停止和持久化。
+- 每轮固定供应商、模型、密钥与 `focusMode` 快照；根取消信号传入 Pi、工具及回合准备逻辑。切换会话等待旧运行停止和持久化。
 - 文件工具只访问用户选择且真实路径校验通过的工作区；每条 PowerShell 命令必须单次确认。工作目录不是操作系统沙箱。
-- 陪伴模式默认关闭，角色与记忆按需加载。旧 JSON 历史只读，通过显式导入已完成文本继续。
+- 所有 Pi 会话均为统一的芙宁娜对话（不再区分 `agent` / `companion` 模式），通过轻量 `focusMode` 切换简洁助手语气；Live2D 桌面精灵按需创建，启动保持单窗口。旧 JSON 历史只读，通过显式导入已完成文本继续。
+- 长期记忆提取与角色状态演进在助手回复终态发布后于后台串行异步执行，不得阻塞主对话输入解锁；仅在 `runtime.shutdown()` 时取消。
 - provider 原始错误不得发送到 renderer。
 - 主/桌宠 preload 分离；所有敏感 IPC 都要校验当前主窗口 sender。
 - `fetch_webpage` 必须通过 `safeFetchText`，不能直接使用全局 `fetch`。

@@ -205,16 +205,30 @@ void test('runtime syncs disambiguated assistantMessageId, avoids tts phase, and
   const fixedTs = 1_700_000_000_123
   let step = 0
   let finishedText = ''
+  let finishHadToolUse = false
+  let finishTurnFailed = true
+  let observedFocusMode: boolean | undefined
+  let resolveFinish!: () => void
+  const finishDone = new Promise<void>(resolve => { resolveFinish = resolve })
   const observedSnapshots: ConversationSnapshot[] = []
 
   const runtime = createConversationRuntime({
     sessions,
-    settingsSnapshot: () => ({ ...DEFAULT_SETTINGS, companionEnabled: true, apiKey: 'test-only', memoryEnabled: false }),
+    settingsSnapshot: () => ({ ...DEFAULT_SETTINGS, focusMode: false, apiKey: 'test-only', memoryEnabled: false }),
     web: () => ({ search: () => Promise.resolve(null), fetch: () => Promise.resolve(''), open: () => Promise.resolve('') }),
-    prepareCompanion: () => Promise.resolve({
-      systemPrompt: 'test prompt',
-      finish: (text) => { finishedText = text; return Promise.resolve() },
-    }),
+    prepareCompanion: (ctx) => {
+      observedFocusMode = ctx.focusMode
+      return Promise.resolve({
+        systemPrompt: 'test prompt',
+        finish: (text, outcome) => {
+          finishedText = text
+          finishHadToolUse = outcome.hadToolUse
+          finishTurnFailed = outcome.turnFailed
+          resolveFinish()
+          return Promise.resolve()
+        },
+      })
+    },
     createSession: async options => {
       const session = await createDesktopSession(options)
       session.agent.streamFunction = model => {
@@ -249,11 +263,15 @@ void test('runtime syncs disambiguated assistantMessageId, avoids tts phase, and
 
   const unsubscribe = runtime.subscribe(update => observedSnapshots.push(update.snapshot))
   try {
-    await runtime.execute({ type: 'newSession', commandId: 'new-comp', mode: 'companion' })
+    await runtime.execute({ type: 'newSession', commandId: 'new-unified' })
     await runtime.execute({ type: 'send', commandId: 'send', text: '测试同步' })
     await until(runtime, state => !state.run)
+    await finishDone
 
+    assert.equal(observedFocusMode, false)
     assert.equal(finishedText, '半截回复')
+    assert.equal(finishHadToolUse, true)
+    assert.equal(finishTurnFailed, false)
     assert.equal(observedSnapshots.some(snap => snap.run && !['generating', 'tool', 'authorizing', 'cancelling'].includes(snap.run.phase)), false)
     const synced = observedSnapshots.find(snap => snap.run?.assistantMessageId === `msg_assistant_${fixedTs}_2`)
     assert.ok(synced, 'expected run.assistantMessageId to match disambiguated projected message ID')
@@ -289,5 +307,113 @@ void test('runtime syncs disambiguated assistantMessageId, avoids tts phase, and
     } finally {
       await errRuntime.shutdown()
     }
+  }
+})
+
+void test('post-turn background hook does not block run unlocking, serializes across turns, and aborts on shutdown', async (t) => {
+  const directory = resolve(await mkdtemp(join('.cache', 'pi-runtime-bg-')))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const sessions = new PiSessionStore(join(directory, 'data'))
+  let turnNumber = 0
+  let finish1Started = false
+  let finish1Completed = false
+  let finish1Aborted = false
+  let finish2Started = false
+  let finish2Aborted = false
+  let resolveFinish1!: () => void
+  const finish1Gate = new Promise<void>(resolve => { resolveFinish1 = resolve })
+  let notifyFinish2Started!: () => void
+  const finish2StartedPromise = new Promise<void>(resolve => { notifyFinish2Started = resolve })
+  const observedContexts: Array<{ workspacePath: string | null; focusMode: boolean }> = []
+  let currentFocusMode = false
+
+  const runtime = createConversationRuntime({
+    sessions,
+    settingsSnapshot: () => ({ ...DEFAULT_SETTINGS, focusMode: currentFocusMode, apiKey: 'test-only', memoryEnabled: false }),
+    web: () => ({ search: () => Promise.resolve(null), fetch: () => Promise.resolve(''), open: () => Promise.resolve('') }),
+    prepareCompanion: (ctx) => {
+      observedContexts.push({ workspacePath: ctx.workspacePath, focusMode: ctx.focusMode })
+      const myTurn = ++turnNumber
+      return Promise.resolve({
+        systemPrompt: 'furina unified prompt',
+        finish: async (_text, outcome) => {
+          if (myTurn === 1) {
+            finish1Started = true
+            outcome.signal.addEventListener('abort', () => { finish1Aborted = true }, { once: true })
+            await finish1Gate
+            finish1Completed = true
+          } else {
+            finish2Started = true
+            notifyFinish2Started()
+            await new Promise<void>(resolve => {
+              if (outcome.signal.aborted) {
+                finish2Aborted = true
+                resolve()
+                return
+              }
+              outcome.signal.addEventListener('abort', () => {
+                finish2Aborted = true
+                resolve()
+              }, { once: true })
+            })
+          }
+        },
+      })
+    },
+    createSession: async options => {
+      const session = await createDesktopSession(options)
+      session.agent.streamFunction = model => {
+        const stream = createAssistantMessageEventStream()
+        const message: AssistantMessage = {
+          role: 'assistant',
+          content: [{ type: 'text', text: `回复 ${turnNumber}` }],
+          api: model.api, provider: model.provider, model: model.id,
+          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: 'stop', timestamp: Date.now() + turnNumber,
+        }
+        stream.push({ type: 'done', reason: 'stop', message })
+        return stream
+      }
+      return session
+    },
+  })
+
+  try {
+    // Turn 1: unlocks state.run immediately even while background finish1 is blocked.
+    await runtime.execute({ type: 'send', commandId: 'send-1', text: '第一句' })
+    await until(runtime, state => !state.run)
+    assert.equal(runtime.snapshot().run, null)
+    assert.equal(finish1Completed, false)
+
+    // Turn 2 with focusMode enabled: starts & completes without aborting finish1, and queues behind finish1.
+    currentFocusMode = true
+    const blockedProactive = await runtime.startTurn({ origin: 'proactive', prompt: '主动打招呼' })
+    assert.equal(blockedProactive.ok, false)
+
+    await runtime.execute({ type: 'send', commandId: 'send-2', text: '第二句' })
+    await until(runtime, state => !state.run)
+    assert.equal(runtime.snapshot().run, null)
+    assert.equal(finish1Started, true)
+    assert.equal(finish1Aborted, false)
+    assert.equal(finish2Started, false)
+
+    assert.deepEqual(observedContexts, [
+      { workspacePath: null, focusMode: false },
+      { workspacePath: null, focusMode: true },
+    ])
+
+    // Release finish1 -> serialized queue starts finish2.
+    resolveFinish1()
+    await finish2StartedPromise
+    assert.equal(finish1Completed, true)
+    assert.equal(finish2Started, true)
+    assert.equal(finish2Aborted, false)
+
+    // Shutdown aborts in-flight background task and waits for it to finish cleanly.
+    await runtime.shutdown()
+    assert.equal(finish2Aborted, true)
+  } finally {
+    resolveFinish1()
+    await runtime.shutdown()
   }
 })

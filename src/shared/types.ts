@@ -44,7 +44,7 @@ export interface AppSettings {
   openaiApiKey?: string
   anthropicApiKey?: string
   geminiApiKey?: string
-  companionEnabled: boolean
+  focusMode: boolean
   apiKey: string
   tavilyApiKey: string
   characterName: string
@@ -68,7 +68,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   openaiApiKey: '',
   anthropicApiKey: '',
   geminiApiKey: '',
-  companionEnabled: false,
+  focusMode: false,
   apiKey: '',
   tavilyApiKey: '',
   characterName: '芙宁娜',

@@ -40,15 +40,25 @@ export interface CompanionTurnContext {
   text: string
   origin: ConversationTurnOrigin
   history: Message[]
+  workspacePath: string | null
+  focusMode: boolean
   settings: Readonly<ResolvedAppSettings>
+  signal: AbortSignal
+}
+export interface CompanionTurnOutcome {
+  hadToolUse: boolean
+  turnFailed: boolean
   signal: AbortSignal
 }
 export interface CompanionTurnHooks {
   systemPrompt: string
   onText?(delta: string): void
-  finish(text: string): Promise<void>
+  finish(text: string, outcome: CompanionTurnOutcome): Promise<void>
   reset?(): void
 }
+export type PartnerTurnContext = CompanionTurnContext
+export type PartnerTurnOutcome = CompanionTurnOutcome
+export type PartnerTurnHooks = CompanionTurnHooks
 export interface ConversationRuntimeDependencies {
   sessions: PiSessionStore
   settingsSnapshot(): ResolvedAppSettings
@@ -71,6 +81,7 @@ interface Run {
   task?: Promise<void>
   hooks?: CompanionTurnHooks
   live?: AgentSession['messages'][number]
+  hadToolUse: boolean
   updates: Map<string, Partial<ToolCall>>
 }
 
@@ -96,10 +107,25 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
   let legacy: SessionDocument | null = null
   let closed = false
   let tail: Promise<unknown> = Promise.resolve()
+  const backgroundController = new AbortController()
+  let backgroundTail: Promise<void> = Promise.resolve()
   let approval: { id: string; settle(allowed: boolean): void } | undefined
   let state: ConversationSnapshot = {
     revision: 0, sessionId: 'initial', messages: [], run: null, failure: null,
-    webpageAuthorization: null, toolAuthorization: null, workspacePath: null, mode: 'agent', legacy: false,
+    webpageAuthorization: null, toolAuthorization: null, workspacePath: null, legacy: false,
+  }
+  const scheduleBackground = (work: (signal: AbortSignal) => Promise<void>): void => {
+    if (closed || backgroundController.signal.aborted) return
+    backgroundTail = backgroundTail.then(async () => {
+      if (closed || backgroundController.signal.aborted) return
+      try {
+        await work(backgroundController.signal)
+      } catch (error) {
+        if (!backgroundController.signal.aborted && !isConversationCancelled(error)) {
+          console.warn('[ConversationRuntime] Background post-turn task failed:', error)
+        }
+      }
+    })
   }
   const listeners = new Set<(update: ConversationUpdate) => void>()
   const snapshot = () => structuredClone(state)
@@ -186,6 +212,7 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
     }
     if (event.type === 'message_end') current.live = undefined
     if (event.type === 'tool_execution_start') {
+      current.hadToolUse = true
       state.run!.phase = 'tool'
       current.updates.set(event.toolCallId, { status: 'running' })
     }
@@ -210,9 +237,8 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
     if (!request.prompt.trim() || request.prompt.length > MAX_MESSAGE_LENGTH) return fail('MESSAGE_TOO_LONG', '请输入 1–8000 个字符。')
     if (legacy) return fail('INVALID_COMMAND', '旧历史为只读，请先导入为新会话。')
     const settings = Object.freeze({ ...deps.settingsSnapshot() })
-    if (state.mode === 'companion' && !settings.companionEnabled) return fail('INVALID_COMMAND', '请先在设置中启用陪伴模式。')
-    if (request.origin !== 'text' && state.mode !== 'companion') return fail('INVALID_COMMAND', '当前任务未启用陪伴模式。')
-    const current: Run = { id: randomUUID(), controller: new AbortController(), updates: new Map() }
+    if (request.origin === 'proactive' && settings.focusMode) return fail('INVALID_COMMAND', '专注模式下已暂停主动对话。')
+    const current: Run = { id: randomUUID(), controller: new AbortController(), hadToolUse: false, updates: new Map() }
     run = current
     state.failure = null
     state.model = selectedModel(settings).id
@@ -221,10 +247,15 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
     publish()
     current.task = (async () => {
       let unsubscribe: (() => void) | undefined
+      let responseText = ''
+      let turnFailed = false
+      let turnCancelled = false
       try {
         const signal = current.controller.signal
-        if (state.mode === 'companion') current.hooks = await deps.prepareCompanion?.({
-          runId: current.id, text: request.prompt, origin: request.origin, history, settings, signal,
+        current.hooks = await deps.prepareCompanion?.({
+          runId: current.id, text: request.prompt, origin: request.origin, history,
+          workspacePath: state.workspacePath ?? null, focusMode: settings.focusMode,
+          settings, signal,
         })
         signal.throwIfAborted()
         current.session = await (deps.createSession ?? createDesktopSession)({
@@ -240,12 +271,14 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
         signal.throwIfAborted()
         const last = [...current.session.messages].reverse().find(message => message.role === 'assistant')
         if (last?.role === 'assistant' && last.stopReason === 'error') throw new Error('MODEL_REQUEST_FAILED')
-        if (current.hooks) {
-          const response = last?.role === 'assistant' ? last.content.filter(block => block.type === 'text').map(block => block.text).join('') : ''
-          await current.hooks.finish(response)
-        }
+        responseText = last?.role === 'assistant'
+          ? last.content.filter(block => block.type === 'text').map(block => block.text).join('')
+          : ''
       } catch (error) {
-        if (!current.controller.signal.aborted && !isConversationCancelled(error)) {
+        if (current.controller.signal.aborted || isConversationCancelled(error)) {
+          turnCancelled = true
+        } else {
+          turnFailed = true
           state.failure = mapGenerationFailure(error)
         }
       } finally {
@@ -259,10 +292,17 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
         } catch {
           state.failure = { code: 'STORAGE_FAILED', message: '会话保存失败，请检查磁盘空间与权限。' }
         }
+        const hooks = current.hooks
+        const hadToolUse = current.hadToolUse
         run = undefined
         state.run = null
         project()
         publish(true, current.id)
+        if (hooks && !turnCancelled && !closed) {
+          scheduleBackground(bgSignal =>
+            hooks.finish(responseText, { hadToolUse, turnFailed, signal: bgSignal }),
+          )
+        }
       }
     })()
     return result()
@@ -274,20 +314,19 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
     await cancel()
     try {
       if (command.type === 'newSession') {
-        if (command.mode === 'companion' && !deps.settingsSnapshot().companionEnabled) return fail('INVALID_COMMAND', '陪伴模式尚未启用。')
-        select(await deps.sessions.create(command.workspacePath ?? null, command.mode ?? 'agent'))
+        select(await deps.sessions.create(command.workspacePath ?? null))
       } else if (command.type === 'switchSession') {
         if (command.sessionId.startsWith('chat_')) {
           const document = deps.legacy?.load(command.sessionId)
           if (!document) return fail('SESSION_NOT_FOUND', '找不到该历史。')
           legacy = document
-          state = { ...state, sessionId: command.sessionId, mode: 'companion', workspacePath: null, legacy: true, failure: null }
+          state = { ...state, sessionId: command.sessionId, workspacePath: null, legacy: true, failure: null }
           project()
         } else select(await deps.sessions.open(command.sessionId))
       } else if (command.type === 'importLegacy') {
         const document = deps.legacy?.load(command.sessionId)
         if (!document) return fail('SESSION_NOT_FOUND', '找不到该历史。')
-        const next = await deps.sessions.create(null, deps.settingsSnapshot().companionEnabled ? 'companion' : 'agent')
+        const next = await deps.sessions.create(null)
         deps.sessions.importText(next, document.messages)
         next.appendSessionInfo(document.title)
         select(next)
@@ -317,6 +356,14 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
     startTurn: request => enqueue(async () => { await ready; return begin(request) }),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
     async listSessions() { await ready; return [...await deps.sessions.list(), ...(deps.legacy?.list() ?? []).map(row => ({ ...row, legacy: true }))].sort((a, b) => b.updatedAt - a.updatedAt) },
-    async shutdown() { closed = true; await ready; await cancel(); await tail; listeners.clear() },
+    async shutdown() {
+      closed = true
+      backgroundController.abort(new ConversationCancelledError())
+      await ready
+      await cancel()
+      await tail
+      await backgroundTail
+      listeners.clear()
+    },
   }
 }

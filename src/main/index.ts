@@ -18,7 +18,6 @@ import {
   setMascotWindow,
 } from './ipc'
 import { registerMascotIpc } from './ipc/mascot.ipc'
-import { loadSettings } from './storage/settings'
 import { configureSingleInstance } from './windows/single-instance'
 import { isTrustedAudioMediaRequest } from './security/microphone'
 
@@ -239,19 +238,17 @@ async function requestQuit(): Promise<void> {
 
 if (ownsSingleInstance) {
   void app.whenReady().then(() => {
-    const mascot = loadSettings().companionEnabled ? createMascotWindow() : null
     const main = createMainWindow()
     createTray()
 
     if (!ipcRegistered) {
-      const runtime = registerAllIpc(main, mascot, ensureMascotWindow)
+      const runtime = registerAllIpc(main, null, ensureMascotWindow)
       setDesktopShutdownHook(() => runtime.shutdown())
       registerMascotIpc(getMascotWindow)
       ipcRegistered = true
     }
 
     app.on('activate', () => {
-      if (loadSettings().companionEnabled && !getMascotWindow()) createMascotWindow()
       if (!getMainWindow()) createMainWindow()
       showMainWindow()
     })
@@ -276,6 +273,5 @@ app.on('will-quit', () => {
 })
 
 function ensureMascotWindow(): BrowserWindow | null {
-  if (!loadSettings().companionEnabled) return null
   return getMascotWindow() ?? createMascotWindow()
 }

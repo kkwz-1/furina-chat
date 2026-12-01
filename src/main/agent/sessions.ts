@@ -4,12 +4,11 @@ import { mkdir, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { Message } from '../../shared/types'
-import type { AgentSessionSummary, SessionMode } from '../../shared/conversation'
+import type { AgentSessionSummary } from '../../shared/conversation'
 import { resolveWorkspaceRoot } from './workspace'
 
 interface SessionMetadata {
   workspacePath: string | null
-  mode: SessionMode
 }
 
 async function readSessionMetadata(filePath: string): Promise<SessionMetadata> {
@@ -23,14 +22,13 @@ async function readSessionMetadata(filePath: string): Promise<SessionMetadata> {
         if (entry.type === 'custom' && entry.customType === 'furina-session') {
           return {
             workspacePath: typeof entry.data?.workspacePath === 'string' ? entry.data.workspacePath : null,
-            mode: entry.data?.mode === 'companion' ? 'companion' : 'agent',
           }
         }
       } catch {
         // Ignore malformed JSONL lines while scanning metadata.
       }
     }
-    return { workspacePath: null, mode: 'agent' }
+    return { workspacePath: null }
   } finally {
     rl.close()
     stream.destroy()
@@ -64,7 +62,7 @@ export class PiSessionStore {
     const firstUser = messages.find(entry => entry.message.role === 'user')?.message
     const firstText = firstUser?.role === 'user' && typeof firstUser.content === 'string' ? firstUser.content : ''
     return {
-      id: manager.getSessionId(), title: manager.getSessionName() || firstText.slice(0, 40) || '新任务',
+      id: manager.getSessionId(), title: manager.getSessionName() || firstText.slice(0, 40) || '新对话',
       messageCount: messages.length,
       createdAt: Date.parse(manager.getHeader()?.timestamp ?? '') || Date.now(),
       updatedAt: Date.parse(manager.getLeafEntry()?.timestamp ?? '') || Date.now(),
@@ -72,16 +70,16 @@ export class PiSessionStore {
     }
   }
 
-  async create(workspacePath: string | null = null, mode: SessionMode = 'agent') {
+  async create(workspacePath: string | null = null) {
     await mkdir(this.agentDir, { recursive: true })
     const workspace = workspacePath ? await resolveWorkspaceRoot(workspacePath) : null
     const manager = SessionManager.create(workspace ?? resolve(this.agentDir), this.directory)
-    manager.appendCustomEntry('furina-session', { workspacePath: workspace, mode })
+    manager.appendCustomEntry('furina-session', { workspacePath: workspace })
     const id = manager.getSessionId()
     this.evictInactive(id)
     this.activeId = id
     this.opened.set(id, manager)
-    this.metadataCache.set(id, { workspacePath: workspace, mode })
+    this.metadataCache.set(id, { workspacePath: workspace })
     return manager
   }
 
@@ -90,7 +88,6 @@ export class PiSessionStore {
     const data = entry?.type === 'custom' ? entry.data as Record<string, unknown> | undefined : undefined
     return {
       workspacePath: typeof data?.workspacePath === 'string' ? data.workspacePath : null,
-      mode: data?.mode === 'companion' ? 'companion' : 'agent',
     }
   }
 
@@ -130,7 +127,7 @@ export class PiSessionStore {
       const firstText = info.firstMessage && info.firstMessage !== '(no messages)' ? info.firstMessage : ''
       summaries.push({
         id: info.id,
-        title: info.name || firstText.slice(0, 40) || '新任务',
+        title: info.name || firstText.slice(0, 40) || '新对话',
         messageCount: info.messageCount,
         createdAt: info.created.getTime() || Date.now(),
         updatedAt: info.modified.getTime() || Date.now(),

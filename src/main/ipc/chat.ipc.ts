@@ -67,7 +67,7 @@ export function registerChatIpc(
   const selectedWorkspaces = new Set<string>()
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_CHOOSE, async event => {
     assertTrustedMainRenderer(event, windows)
-    const choice = await dialog.showOpenDialog(windows.getMain()!, { title: '选择此任务的工作区', properties: ['openDirectory'] })
+    const choice = await dialog.showOpenDialog(windows.getMain()!, { title: '选择工作区', properties: ['openDirectory'] })
     if (choice.canceled || !choice.filePaths[0]) return null
     const path = await resolveWorkspaceRoot(choice.filePaths[0])
     selectedWorkspaces.add(path)
@@ -129,8 +129,7 @@ function parseConversationCommand(input: unknown): ConversationCommand {
       }
     case 'newSession':
       if (input.workspacePath != null && (typeof input.workspacePath !== 'string' || input.workspacePath.length > 4096)) throw new Error('INVALID_WORKSPACE')
-      if (input.mode !== undefined && input.mode !== 'agent' && input.mode !== 'companion') throw new Error('INVALID_MODE')
-      return { type: 'newSession', commandId, workspacePath: input.workspacePath, mode: input.mode }
+      return { type: 'newSession', commandId, workspacePath: input.workspacePath }
     case 'deleteSession':
       return {
         type: 'deleteSession',

@@ -15,7 +15,7 @@ interface SettingsDialogProps {
 const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
   const [settingsView, setSettingsView] = useState<SettingsView>()
   const [modelUpdate, setModelUpdate] = useState<SettingsUpdate>({})
-  const [companionEnabled, setCompanionEnabled] = useState(false)
+  const [focusMode, setFocusMode] = useState(false)
   const [tavilyApiKey, setTavilyApiKey] = useState('')
   const [characterName, setCharacterName] = useState('')
   const [memoryEnabled, setMemoryEnabled] = useState(false)
@@ -38,7 +38,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
     if (isOpen) {
       void window.api.getSettings().then((s) => {
         setSettingsView(s)
-        setCompanionEnabled(s.companionEnabled)
+        setFocusMode(Boolean(s.focusMode))
         setTavilyApiKey('')
         setCharacterName('芙宁娜')
         setMemoryEnabled(s.memoryEnabled ?? false)
@@ -74,7 +74,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
 
   const handleSave = async () => {
     const update: SettingsUpdate = {
-      ...modelUpdate, companionEnabled, characterName, memoryEnabled,
+      ...modelUpdate, focusMode, characterName, memoryEnabled,
       embeddingEnabled, embeddingModel, embeddingBaseURL, vectorWeight,
       clearTavilyApiKey, clearEmbeddingApiKey,
     }
@@ -94,8 +94,8 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
     setEmbeddingApiKey('')
     setClearTavilyApiKey(false)
     setClearEmbeddingApiKey(false)
-    // 同步内存中的角色名，标题栏/铭牌立即生效（无需重启）
-    useChatStore.setState({ characterName, companionEnabled })
+    // 同步内存中的角色名与专注模式，标题栏立即生效（无需重启）
+    useChatStore.setState({ characterName, focusMode })
     setSaved(true)
     setTimeout(() => setSaved(false), 2000)
   }
@@ -148,9 +148,6 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
             onClear={() => setClearTavilyApiKey((value) => !value)}
             onTest={() => { void handleTest('tavily') }} testing={testing['tavily']} testResult={testResults['tavily']}
           />
-          <ToggleField label="启用陪伴模式" checked={companionEnabled} onChange={setCompanionEnabled} />
-          <p className="text-[10px] text-surface-400">开启后可新建独立的陪伴会话，使用角色、记忆和桌宠。</p>
-          {companionEnabled && <div className="space-y-4">
           <div>
             <p className="text-[11px] font-medium text-surface-500 dark:text-surface-400">
               角色
@@ -162,6 +159,11 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
               </span>
             </div>
           </div>
+
+          <ToggleField label="专注模式" checked={focusMode} onChange={setFocusMode} />
+          <p className="text-[10px] text-surface-400 -mt-2">
+            开启后切换为简洁高效的助手语气，并暂停主动打扰，不离开当前对话。
+          </p>
 
           <div className="border-t border-surface-200 dark:border-surface-700/30 pt-1" />
 
@@ -186,7 +188,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
             </button>
           </div>
           <p className="text-[10px] text-surface-400 dark:text-surface-600 -mt-1">
-            提取的长期记忆以明文 JSON 保存在本机，不会自动同步到云端
+            提取的个人记忆与共同经历以明文 JSON 保存在本机，不会自动同步到云端
           </p>
 
           {/* 语义记忆 */}
@@ -256,7 +258,6 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
               </div>
             </>
           )}
-          </div>}
         </div>
 
         {/* Footer */}
