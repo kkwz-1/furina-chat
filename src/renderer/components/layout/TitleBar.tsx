@@ -8,7 +8,9 @@ interface TitleBarProps {
 const TitleBar: React.FC<TitleBarProps> = ({ onToggleSidebar }) => {
   const theme = useChatStore((s) => s.theme)
   const setTheme = useChatStore((s) => s.setTheme)
-  const characterName = useChatStore(s => s.conversation.snapshot.mode === 'companion' ? s.characterName : 'Furina · Agent')
+  const focusMode = useChatStore((s) => s.focusMode)
+  const setFocusMode = useChatStore((s) => s.setFocusMode)
+  const characterName = useChatStore((s) => s.characterName || '芙宁娜')
 
   return (
     <div className="drag-region flex items-center justify-between h-9 px-3 bg-surface-50 dark:bg-surface-950 border-b border-surface-200 dark:border-surface-800/50 select-none">
@@ -24,10 +26,30 @@ const TitleBar: React.FC<TitleBarProps> = ({ onToggleSidebar }) => {
             <rect x="1" y="12" width="14" height="2" rx="0.5" />
           </svg>
         </button>
-        <span className="text-xs font-medium text-surface-400 dark:text-surface-400">{characterName}</span>
+        <span className="text-xs font-medium text-surface-600 dark:text-surface-300">{characterName}</span>
+        {focusMode && (
+          <span className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-cyan-500/15 text-cyan-600 dark:text-cyan-400">
+            专注
+          </span>
+        )}
       </div>
 
       <div className="flex items-center no-drag">
+        {/* 专注模式切换 */}
+        <button
+          type="button"
+          aria-pressed={focusMode}
+          onClick={() => setFocusMode(!focusMode)}
+          className={`mr-1.5 px-2 h-6 flex items-center gap-1 rounded-md text-[11px] font-medium border transition-colors ${
+            focusMode
+              ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 hover:bg-cyan-500/20'
+              : 'border-surface-200 dark:border-surface-800 text-surface-500 dark:text-surface-400 hover:text-surface-700 dark:hover:text-white hover:bg-surface-200 dark:hover:bg-surface-800/50'
+          }`}
+          title={focusMode ? '专注模式已开启：简洁助手语气；点击切回陪伴模式' : '当前为陪伴模式；点击开启专注模式'}
+        >
+          {focusMode ? '专注模式' : '陪伴模式'}
+        </button>
+
         {/* 主题切换 */}
         <button
           onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}

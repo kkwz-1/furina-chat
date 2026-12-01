@@ -2,7 +2,6 @@ import type { Message } from './types'
 
 export const MAX_MESSAGE_LENGTH = 8_000
 
-export type SessionMode = 'agent' | 'companion'
 export interface AgentSessionSummary {
   id: string
   title: string
@@ -10,7 +9,6 @@ export interface AgentSessionSummary {
   createdAt: number
   updatedAt: number
   workspacePath?: string | null
-  mode?: SessionMode
   legacy?: boolean
 }
 
@@ -24,7 +22,7 @@ export type ConversationCommand =
   | { type: 'send'; commandId: string; text: string }
   | { type: 'cancel'; commandId: string }
   | { type: 'switchSession'; commandId: string; sessionId: string }
-  | { type: 'newSession'; commandId: string; workspacePath?: string | null; mode?: SessionMode }
+  | { type: 'newSession'; commandId: string; workspacePath?: string | null }
   | { type: 'importLegacy'; commandId: string; sessionId: string }
   | { type: 'deleteSession'; commandId: string; sessionId: string }
   | {
@@ -71,7 +69,6 @@ export interface ConversationSnapshot {
   webpageAuthorization: WebpageAuthorizationPrompt | null
   toolAuthorization?: ToolAuthorizationPrompt | null
   workspacePath?: string | null
-  mode?: SessionMode
   legacy?: boolean
   model?: string
 }

@@ -14,7 +14,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
 }) => {
   const [text, setText] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const companion = useChatStore(s => s.conversation.snapshot.mode === 'companion')
+  const focusMode = useChatStore(s => s.focusMode)
   const sessionId = useChatStore(s => s.activeSessionId)
   useEffect(() => { setText('') }, [sessionId])
 
@@ -55,7 +55,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={companion ? '和芙宁娜聊聊…' : '描述你希望完成的任务…'}
+          placeholder={focusMode ? '专注模式：直接输入问题或任务…' : '和芙宁娜聊聊，或交给她一项任务…'}
           maxLength={8000}
           rows={1}
           disabled={isStreaming}
@@ -81,7 +81,7 @@ const ChatInput: React.FC<ChatInputProps> = ({
         )}
       </div>
       <p className="text-[10px] text-surface-400 dark:text-surface-600 mt-1.5 text-center">
-        Enter 发送 · Shift + Enter 换行
+        {focusMode ? '专注模式已开启 · Enter 发送 · Shift + Enter 换行' : 'Enter 发送 · Shift + Enter 换行'}
       </p>
     </div>
   )
