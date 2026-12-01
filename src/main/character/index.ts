@@ -15,10 +15,8 @@ export type {
 export {
   applyCharacterEvolutionDelta,
   applyLocalCharacterRules,
-  evolveCharacterState,
 } from './evolution'
 export type {
   CharacterEvolutionDelta,
-  CharacterEvolutionInput,
   LocalCharacterRulesInput,
 } from './evolution'
