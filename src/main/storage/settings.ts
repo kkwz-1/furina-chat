@@ -29,7 +29,7 @@ const NON_SENSITIVE_KEYS = [
   'openaiModel',
   'anthropicModel',
   'geminiModel',
-  'companionEnabled',
+  'focusMode',
   'characterName',
   'model',
   'baseURL',

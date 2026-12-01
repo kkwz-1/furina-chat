@@ -24,21 +24,15 @@ type MainWindowSource =
 
 export function registerStorageIpc(
   mainWindowSource?: MainWindowSource,
-  onCompanionDisabled?: () => void,
 ): void {
   ipcMain.handle(IPC_CHANNELS.SETTINGS_GET, (event) => {
     assertTrustedMainRenderer(event, mainWindowSource)
     return loadSettingsView()
   })
 
-  ipcMain.handle(IPC_CHANNELS.SETTINGS_SET, async (event, input: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.SETTINGS_SET, (event, input: unknown) => {
     assertTrustedMainRenderer(event, mainWindowSource)
-    const settings = saveSettings(parseSettingsUpdate(input))
-    if (!settings.companionEnabled) {
-      if (getConversationRuntime().snapshot().mode === 'companion' && getConversationRuntime().snapshot().run) await getConversationRuntime().execute({ type: 'cancel', commandId: createCommandId() })
-      onCompanionDisabled?.()
-    }
-    return settings
+    return saveSettings(parseSettingsUpdate(input))
   })
 
   ipcMain.handle(
@@ -180,10 +174,6 @@ export function registerStorageIpc(
   })
 }
 
-function createCommandId(): string {
-  return `command_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-}
-
 function assertTrustedMainRenderer(
   event: IpcMainInvokeEvent,
   mainWindowSource?: MainWindowSource,
@@ -240,7 +230,7 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
     'embeddingBaseURL',
   ] as const
   const booleanKeys = [
-    'companionEnabled', 'clearOpenaiApiKey', 'clearAnthropicApiKey', 'clearGeminiApiKey',
+    'focusMode', 'clearOpenaiApiKey', 'clearAnthropicApiKey', 'clearGeminiApiKey',
     'embeddingEnabled',
     'memoryEnabled',
     'clearApiKey',
