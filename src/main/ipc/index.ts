@@ -32,7 +32,7 @@ export function registerAllIpc(
 ): DesktopConversationRuntime {
   windows.set({ main: mainWindow, mascot: mascotWindow })
   const runtime = registerChatIpc(windows)
-  registerStorageIpc(() => windows.getMain(), () => windows.getMascot()?.close())
+  registerStorageIpc(() => windows.getMain())
   registerWindowIpc({
     getMainWindow: () => windows.getMain(),
     getMascotWindow: () => windows.getMascot(),

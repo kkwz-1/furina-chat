@@ -33,12 +33,12 @@ const App: React.FC = () => {
     Date.now(),
   )
 
-  // 初始化主题与角色名称
+  // 初始化主题与专注模式
   useEffect(() => {
     const store = useChatStore.getState()
     window.api.getSettings().then((s) => {
       store.setTheme(s.theme || 'dark')
-      useChatStore.setState({ characterName: '芙宁娜', companionEnabled: s.companionEnabled })
+      useChatStore.setState({ characterName: '芙宁娜', focusMode: Boolean(s.focusMode) })
     }).catch(() => {
       store.setTheme('dark')
     })

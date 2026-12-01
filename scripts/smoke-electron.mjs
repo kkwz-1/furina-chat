@@ -82,11 +82,16 @@ async function run() {
   main.webContents.setBackgroundThrottling(false)
   main.webContents.on('console-message', (_event, level, message) => { if (level >= 3) errors.push(message) })
   await waitFor(async () => js('Boolean(window.api && document.querySelector("textarea"))'))
-  assert.equal(BrowserWindow.getAllWindows().length, 1, 'Companion window must be off by default')
-  const config = { provider: 'custom', baseURL: `http://127.0.0.1:${server.address().port}/v1`, model: 'smoke-model', apiKey: 'smoke-only-key', companionEnabled: false }
+  assert.equal(BrowserWindow.getAllWindows().length, 1, 'Mascot window must be created lazily on demand')
+  const config = { provider: 'custom', baseURL: `http://127.0.0.1:${server.address().port}/v1`, model: 'smoke-model', apiKey: 'smoke-only-key', focusMode: false }
   const settings = await js(`window.api.setSettings(${JSON.stringify(config)})`)
   assert.equal(settings.hasApiKey, true)
   assert.equal(settings.apiKey, undefined)
+  assert.equal(settings.focusMode, false)
+  await js('Array.from(document.querySelectorAll("button")).find(button => button.textContent === "陪伴模式").click()')
+  await waitFor(async () => (await js('window.api.getSettings()')).focusMode === true)
+  await js('Array.from(document.querySelectorAll("button")).find(button => button.textContent === "专注模式").click()')
+  await waitFor(async () => (await js('window.api.getSettings()')).focusMode === false)
   await js('window.api.chooseWorkspace().then(workspacePath => window.api.newSession({ workspacePath }))')
   await js('window.api.send("写文件、搜索并运行命令")')
   await waitFor(async () => {
@@ -113,7 +118,7 @@ async function run() {
   await screenshot('settings.png')
   assert.equal(errors.length, 0, errors.join('\n'))
   assert.equal(readFileSync(join(profile, 'ai-companion/settings.json'), 'utf8').includes('smoke-only-key'), false)
-  process.stdout.write(`Electron smoke passed (${packaged ? 'packaged archive' : 'development build'}): ${modelCalls} model requests, ${tools.length} tools, encrypted keys, default companion off.\nScreenshots: ${profile}\n`)
+  process.stdout.write(`Electron smoke passed (${packaged ? 'packaged archive' : 'development build'}): ${modelCalls} model requests, ${tools.length} tools, encrypted keys, unified session + focusMode toggle, lazy mascot.\nScreenshots: ${profile}\n`)
 }
 run().then(() => { clearTimeout(timeout); server.close(); app.quit() }, error => {
   process.stderr.write(`${error.stack}\n`); clearTimeout(timeout); server.close(); app.exit(1)

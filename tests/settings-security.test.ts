@@ -82,7 +82,7 @@ void test('native provider keys are independent, encrypted, and never returned i
   }
   const store = new SettingsStore(options)
   assert.equal(store.loadView().provider, 'custom')
-  assert.equal(store.loadView().companionEnabled, false)
+  assert.equal(store.loadView().focusMode, false)
   store.save({ provider: 'anthropic', anthropicModel: 'example-model', anthropicApiKey: 'native-secret' })
   const restored = new SettingsStore(options)
   assert.equal(restored.loadResolvedSettings().apiKey, 'old-key')
@@ -257,7 +257,7 @@ void test('SettingsStore blocks writes when v2 key indicators exist but secrets.
   assert.equal(readFileSync(settingsPath, 'utf8'), original)
 })
 
-void test('SettingsStore loads legacy settings containing retired TTS/voice keys cleanly and strips them on save', () => {
+void test('SettingsStore loads legacy settings containing retired companionEnabled and TTS/voice keys cleanly and strips them on save', () => {
   const directory = createTemporaryDirectory()
   const settingsPath = join(directory, 'settings.json')
   writeFileSync(
@@ -303,23 +303,28 @@ void test('SettingsStore loads legacy settings containing retired TTS/voice keys
 
   const view = store.loadView()
   assert.equal(view.securityError, undefined)
-  assert.equal(view.companionEnabled, true)
+  assert.equal(view.focusMode, false)
+  assert.equal('companionEnabled' in view, false)
   assert.equal('ttsEnabled' in view, false)
   assert.equal('voicePythonPath' in view, false)
   assert.equal('voiceProactivityEnabled' in view, false)
 
   const resolved = store.loadResolvedSettings()
-  assert.equal(resolved.companionEnabled, true)
+  assert.equal(resolved.focusMode, false)
+  assert.equal('companionEnabled' in resolved, false)
   assert.equal('ttsEnabled' in resolved, false)
   assert.equal('voiceModelPath' in resolved, false)
 
-  const savedView = store.save({ theme: 'light' })
+  const savedView = store.save({ theme: 'light', focusMode: true })
   assert.equal(savedView.theme, 'light')
+  assert.equal(savedView.focusMode, true)
   assert.equal(savedView.securityError, undefined)
 
   const persisted = JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, unknown>
   assert.equal(persisted.theme, 'light')
+  assert.equal(persisted.focusMode, true)
   for (const retiredKey of [
+    'companionEnabled',
     'ttsEnabled',
     'ttsEngine',
     'gptSovitsWorkPath',

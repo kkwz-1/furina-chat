@@ -4,7 +4,8 @@ Furina 是 Pi SDK 的桌面宿主。Electron 主进程使用 ESM；两个 sandbo
 
 ```mermaid
 flowchart LR
-  UI[任务列表与对话] -->|命令| HOST[ConversationRuntime]
+  UI[统一芙宁娜对话与专注模式] -->|命令| HOST[ConversationRuntime]
+  HOST --> HOOKS[回合准备: 分层提示词 / 记忆检索]
   HOST --> PI[Pi AgentSession]
   PI --> MODEL[Pi ModelRuntime]
   PI --> TOOLS[Pi 内置工具与网页工具]
@@ -12,18 +13,21 @@ flowchart LR
   STORE -->|消息投影| HOST
   PI -->|流式事件| HOST
   HOST -->|revision 快照| UI
-  HOST -.陪伴模式.-> COMPANION[角色 / 记忆 / Live2D 桌宠]
+  HOST -.终态后异步后台.-> BG[记忆提取与角色状态演进]
+  HOST -.按需创建.-> MASCOT[Live2D 桌面精灵]
 ```
 
 ## 会话与运行
 
 `src/main/agent/` 负责配置 SDK、工作区校验和只读消息投影。`ConversationRuntime` 保留单活动运行、命令串行化、取消和临时授权，不实现第二套模型或工具循环。
 
-每轮从安全设置读取不可变配置，建立独立 Pi ModelRuntime，密钥仅进入内存 CredentialStore。会话在 `pi/sessions` 下使用 Pi 原生 JSONL；下一轮重新绑定同一 SessionManager，模型、历史、工具结果和压缩仍由 Pi 管理。默认使用内置模型目录，不刷新网络目录、不读取用户 Pi 凭据，不自动发现外部扩展、技能或项目上下文文件。
+所有活跃 Pi 会话都是统一的芙宁娜伙伴会话（见 ADR 0002），不再拆分 `agent` 与 `companion` 模式。每轮从安全设置读取不可变配置（包含 `focusMode`），通过回合准备钩子注入分层系统提示词与相关个人记忆，再建立独立 Pi ModelRuntime，密钥仅进入内存 CredentialStore。会话在 `pi/sessions` 下使用 Pi 原生 JSONL；读取包含历史 `mode` 字段的旧 JSONL 会话时向后兼容并统一作为芙宁娜会话打开。默认使用内置模型目录，不刷新网络目录、不读取用户 Pi 凭据，不自动发现外部扩展、技能或项目上下文文件。
 
-JSONL 中仅附加少量 `furina-session`、`furina-turn`、`furina-run-end` 自定义元数据，用于工作区、模式、输入来源和终态。无另一个 transcript 或索引文件。空白会话遵循 Pi 的首次助手消息前延迟写入行为。
+JSONL 中仅附加少量 `furina-session`、`furina-turn`、`furina-run-end` 自定义元数据，用于工作区、输入来源和终态。无另一个 transcript 或索引文件。空白会话遵循 Pi 的首次助手消息前延迟写入行为。
 
-切换、新建或关闭时先中止根信号、结清待确认操作、等待 Pi abort 和本轮收尾，再切换 SessionManager。卸载事件监听并追加终态后才发布 terminal。恢复会话只读取上下文，不主动恢复工具执行。
+切换、新建或关闭时先中止根信号、结清待确认操作、等待 Pi abort 和本轮收尾，再切换 SessionManager。卸载事件监听并追加终态后立即将 `state.run` 置为 `null` 并发布 terminal，从而立刻解锁用户输入。
+
+回合结束后的记忆提取与角色状态演进（见 ADR 0004）不在主运行路径中阻塞，而是作为独立追踪、串行排队的后台异步任务执行，持有专用的 shutdown `AbortController`：下一轮用户发送不会中断它，仅在 `runtime.shutdown()` 时中止并等待安全收尾。恢复会话只读取上下文，不主动恢复工具执行。
 
 ## 工具与权限
 
@@ -40,11 +44,11 @@ JSONL 中仅附加少量 `furina-session`、`furina-turn`、`furina-run-end` 自
 
 Pi 原生消息投影为显示快照，思考内容和 provider 原始错误不会发往 renderer。工具调用使用原始 ID 关联结果，展示完整参数、截断输出、文件变更和退出码。连续工具消息在界面聚合为可展开的活动组，不改写模型历史。renderer 通过 revision 与退休 run 检查拒绝旧更新。
 
-## 陪伴模式与迁移
+## 专注模式、桌面精灵与迁移
 
-陪伴模式默认关闭，角色与记忆仅在陪伴会话使用时加载。模式写入会话元数据，Agent 会话不会注入角色或记忆。本地 Python TTS/STT sidecar 已按 ADR 0007 退役；桌宠窗口仅反映会话状态与表情动画。
+`focusMode` 是轻量设置开关（默认关闭），可在不离开当前会话的情况下切换为简洁助手语气并暂停主动对话。Live2D 桌面精灵窗口启动时默认不创建以保持轻量单窗口，用户从侧边栏或系统托盘切换时再按需创建并反映会话状态与表情动画。本地 Python TTS/STT sidecar 已按 ADR 0007 退役。
 
-陪伴文本、角色状态提取和记忆提取都使用 Pi；OpenAI SDK 仅保留独立的向量嵌入能力。
+主对话、角色状态与长期记忆提取都使用 Pi 模型接口；OpenAI SDK 仅保留独立的向量嵌入能力。
 
 旧 `history/*.json` 保留只读；显式导入只复制已完成的 user/assistant 文本到新 Pi 会话，旧工具卡不转成可执行调用。密钥和数据位置说明见 [迁移与隐私](PRIVACY_AND_MIGRATION.md)。
 

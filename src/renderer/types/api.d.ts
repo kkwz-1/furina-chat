@@ -19,7 +19,7 @@ declare global {
       switchSession: (
         sessionId: string,
       ) => Promise<ConversationCommandResult>
-      newSession: (options?: { workspacePath?: string | null; mode?: 'agent' | 'companion' }) => Promise<ConversationCommandResult>
+      newSession: (options?: { workspacePath?: string | null }) => Promise<ConversationCommandResult>
       chooseWorkspace: () => Promise<string | null>
       getModels: () => Promise<Array<{ provider: string; id: string; name: string }>>
       importLegacy: (sessionId: string) => Promise<ConversationCommandResult>

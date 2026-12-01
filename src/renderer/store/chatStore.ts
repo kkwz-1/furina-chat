@@ -34,7 +34,8 @@ interface ChatState {
   applyConversationResult: (result: ConversationCommandResult) => void
   applyConversationSnapshot: (snapshot: ConversationSnapshot) => void
 
-  companionEnabled: boolean
+  focusMode: boolean
+  setFocusMode: (value: boolean) => void
   settingsOpen: boolean
   setSettingsOpen: (value: boolean) => void
   memoryViewerOpen: boolean
@@ -102,7 +103,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     get().applyConversationResult({ ok: true, snapshot })
   },
 
-  companionEnabled: false,
+  focusMode: false,
+  setFocusMode: (focusMode) => {
+    set({ focusMode })
+    void window.api.setSettings({ focusMode })
+  },
   settingsOpen: false,
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   memoryViewerOpen: false,

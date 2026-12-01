@@ -447,6 +447,186 @@ void test('memory extraction preserves schema-valid shared episodes', async () =
   assert.equal(stored[0]?.category, 'event')
 })
 
+void test('batched memory extraction parses combined facts + characterDelta and enforces personal-only prompt', async () => {
+  let capturedPrompt = ''
+  const deltas: Array<{ mood?: string; relationshipDelta?: number }> = []
+  const stored: Array<{ kind: string; content: string }> = []
+  const extractor = createMemoryExtractor({
+    getSettings: () => ({
+      memoryEnabled: true,
+      apiKey: 'configured',
+      model: 'test-model',
+      embeddingEnabled: false,
+    }),
+    getExtractionState: () => ({
+      lastAttemptAt: 0,
+      lastMessageCount: 0,
+    }),
+    recordExtractionAttempt: () => {},
+    generate: (prompt) => {
+      capturedPrompt = prompt
+      return Promise.resolve(
+        JSON.stringify({
+          facts: [
+            {
+              kind: 'user_fact',
+              content: '用户平时喜欢喝伯爵红茶',
+              category: 'preference',
+              importance: 7,
+              source: '聊起下午茶',
+            },
+            {
+              kind: 'shared_episode',
+              content: '我们在雨夜聊了很久各自最喜欢的舞台剧',
+              category: 'relationship',
+              importance: 9,
+              source: '深夜聊天',
+            },
+          ],
+          characterDelta: {
+            mood: 'warm',
+            relationshipDelta: 5,
+            coreIdentity: 'should-be-ignored',
+            interactionDelta: 99,
+          },
+        }),
+      )
+    },
+    embed: () => Promise.resolve([]),
+    upsertFacts: (facts) => {
+      stored.push(
+        ...facts.map(({ kind, content }) => ({ kind, content })),
+      )
+      return facts.map((item, index) => ({
+        id: `fact_${index}`,
+        ...item,
+        createdAt: 100,
+        lastRetrievedAt: 0,
+        retrieveCount: 0,
+      }))
+    },
+    onCharacterDelta: (delta) => {
+      deltas.push(delta)
+    },
+  })
+
+  const messages = Array.from({ length: 5 }, (_, index) => ({
+    id: `u_${index}`,
+    role: 'user',
+    content: `这是一条足够长的个人对话内容，用于测试批量提取 ${index + 1}`,
+  }))
+
+  const extracted = await extractor.extractFacts(messages)
+
+  assert.equal(extracted.length, 2)
+  assert.deepEqual(stored, [
+    { kind: 'user_fact', content: '用户平时喜欢喝伯爵红茶' },
+    { kind: 'shared_episode', content: '我们在雨夜聊了很久各自最喜欢的舞台剧' },
+  ])
+  assert.deepEqual(deltas, [{ mood: 'warm', relationshipDelta: 1 }])
+  assert.equal('coreIdentity' in deltas[0], false)
+  assert.equal('interactionDelta' in deltas[0], false)
+
+  // Prompt must explicitly exclude repository/codebase details per ADR 0004
+  assert.match(capturedPrompt, /文件路径/)
+  assert.match(capturedPrompt, /依赖包/)
+  assert.match(capturedPrompt, /构建或测试命令/)
+  assert.match(capturedPrompt, /代码架构/)
+  assert.match(capturedPrompt, /Git 分支/)
+  assert.match(capturedPrompt, /Workspace Context/)
+})
+
+void test('batched extraction applies characterDelta even when facts array is empty and stays compatible with plain arrays', async () => {
+  const deltas: Array<{ mood?: string; relationshipDelta?: number }> = []
+  let upsertCalls = 0
+  const deltaOnlyExtractor = createMemoryExtractor({
+    getSettings: () => ({
+      memoryEnabled: true,
+      apiKey: 'configured',
+      model: 'test-model',
+      embeddingEnabled: false,
+    }),
+    getExtractionState: () => ({
+      lastAttemptAt: 0,
+      lastMessageCount: 0,
+    }),
+    recordExtractionAttempt: () => {},
+    generate: () =>
+      Promise.resolve(
+        JSON.stringify({
+          facts: [],
+          characterDelta: { mood: 'playful', relationshipDelta: 0 },
+        }),
+      ),
+    embed: () => Promise.resolve([]),
+    upsertFacts: () => {
+      upsertCalls++
+      return []
+    },
+    onCharacterDelta: (delta) => {
+      deltas.push(delta)
+    },
+  })
+
+  const fiveMessages = Array.from({ length: 5 }, (_, index) => ({
+    role: 'user',
+    content: `足够长的测试消息，满足提取阈值要求，编号 ${index + 1}`,
+  }))
+
+  const batchResult = await deltaOnlyExtractor.extractBatch(fiveMessages)
+  assert.deepEqual(batchResult.facts, [])
+  assert.deepEqual(batchResult.characterDelta, {
+    mood: 'playful',
+    relationshipDelta: 0,
+  })
+  assert.equal(upsertCalls, 0)
+  assert.deepEqual(deltas, [{ mood: 'playful', relationshipDelta: 0 }])
+
+  let plainArrayDeltaCalled = false
+  const plainArrayExtractor = createMemoryExtractor({
+    getSettings: () => ({
+      memoryEnabled: true,
+      apiKey: 'configured',
+      model: 'test-model',
+      embeddingEnabled: false,
+    }),
+    getExtractionState: () => ({
+      lastAttemptAt: 0,
+      lastMessageCount: 0,
+    }),
+    recordExtractionAttempt: () => {},
+    generate: () =>
+      Promise.resolve(
+        JSON.stringify([
+          {
+            kind: 'user_fact',
+            content: '用户喜欢在周末散步',
+            category: 'habit',
+            importance: 6,
+            source: '周末聊天',
+          },
+        ]),
+      ),
+    embed: () => Promise.resolve([]),
+    upsertFacts: (facts) =>
+      facts.map((item) => ({
+        id: 'plain_1',
+        ...item,
+        createdAt: 1,
+        lastRetrievedAt: 0,
+        retrieveCount: 0,
+      })),
+    onCharacterDelta: () => {
+      plainArrayDeltaCalled = true
+    },
+  })
+
+  const plainFacts = await plainArrayExtractor.extractFacts(fiveMessages)
+  assert.equal(plainFacts.length, 1)
+  assert.equal(plainFacts[0]?.content, '用户喜欢在周末散步')
+  assert.equal(plainArrayDeltaCalled, false)
+})
+
 function fact(
   overrides: Partial<MemoryFact> &
     Pick<MemoryFact, 'id' | 'content'>,

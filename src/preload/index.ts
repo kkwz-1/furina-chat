@@ -67,8 +67,8 @@ contextBridge.exposeInMainWorld('api', {
       commandId: createCommandId(),
       sessionId,
     }),
-  newSession: (options: { workspacePath?: string | null; mode?: 'agent' | 'companion' } = {}) =>
-    execute({ ...options, type: 'newSession', commandId: createCommandId() }),
+  newSession: (options: { workspacePath?: string | null } = {}) =>
+    execute({ workspacePath: options.workspacePath, type: 'newSession', commandId: createCommandId() }),
   chooseWorkspace: (): Promise<string | null> => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CHOOSE),
   getModels: () => ipcRenderer.invoke(IPC_CHANNELS.MODELS_LIST),
   importLegacy: (sessionId: string) => execute({ type: 'importLegacy', commandId: createCommandId(), sessionId }),
