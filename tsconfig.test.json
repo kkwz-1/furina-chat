@@ -16,6 +16,7 @@
     "src/main/security/**/*.ts",
     "src/main/memory/**/*.ts",
     "src/renderer/store/conversationReducer.ts",
+    "src/renderer/components/chat/markdown.ts",
     "tests/**/*.ts"
   ],
   "exclude": [
