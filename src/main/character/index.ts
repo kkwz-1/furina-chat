@@ -12,4 +12,13 @@ export type {
   CharacterStateStore,
   RelationshipStage,
 } from './state'
-export { evolveCharacterState } from './evolution'
+export {
+  applyCharacterEvolutionDelta,
+  applyLocalCharacterRules,
+  evolveCharacterState,
+} from './evolution'
+export type {
+  CharacterEvolutionDelta,
+  CharacterEvolutionInput,
+  LocalCharacterRulesInput,
+} from './evolution'
