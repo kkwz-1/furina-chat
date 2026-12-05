@@ -28,6 +28,21 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
   const [hasEmbeddingApiKey, setHasEmbeddingApiKey] = useState(false)
   const [clearTavilyApiKey, setClearTavilyApiKey] = useState(false)
   const [clearEmbeddingApiKey, setClearEmbeddingApiKey] = useState(false)
+  const [ttsEnabled, setTtsEnabled] = useState(false)
+  const [ttsBaseURL, setTtsBaseURL] = useState('')
+  const [ttsModel, setTtsModel] = useState('tts-1')
+  const [ttsVoice, setTtsVoice] = useState('alloy')
+  const [ttsApiKey, setTtsApiKey] = useState('')
+  const [hasTtsApiKey, setHasTtsApiKey] = useState(false)
+  const [clearTtsApiKey, setClearTtsApiKey] = useState(false)
+  const [ttsExpanded, setTtsExpanded] = useState(false)
+  const [sttEnabled, setSttEnabled] = useState(false)
+  const [sttBaseURL, setSttBaseURL] = useState('')
+  const [sttModel, setSttModel] = useState('whisper-1')
+  const [sttApiKey, setSttApiKey] = useState('')
+  const [hasSttApiKey, setHasSttApiKey] = useState(false)
+  const [clearSttApiKey, setClearSttApiKey] = useState(false)
+  const [sttExpanded, setSttExpanded] = useState(false)
   const [securityError, setSecurityError] =
     useState<SettingsSecurityError>()
   const [saved, setSaved] = useState(false)
@@ -51,6 +66,22 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
         setHasEmbeddingApiKey(s.hasEmbeddingApiKey)
         setClearTavilyApiKey(false)
         setClearEmbeddingApiKey(false)
+        setTtsEnabled(Boolean(s.ttsEnabled))
+        setTtsBaseURL(s.ttsBaseURL || '')
+        setTtsModel(s.ttsModel || 'tts-1')
+        setTtsVoice(s.ttsVoice || 'alloy')
+        setTtsApiKey('')
+        setHasTtsApiKey(s.hasTtsApiKey)
+        setClearTtsApiKey(false)
+        setTtsExpanded(Boolean(s.ttsEnabled || s.hasTtsApiKey || s.ttsBaseURL))
+        setSttEnabled(Boolean(s.sttEnabled))
+        setSttBaseURL(s.sttBaseURL || '')
+        setSttModel(s.sttModel || 'whisper-1')
+        setSttApiKey('')
+        setHasSttApiKey(s.hasSttApiKey)
+        setClearSttApiKey(false)
+        setSttExpanded(Boolean(s.sttEnabled || s.hasSttApiKey || s.sttBaseURL))
+        setTestResults({})
         setSecurityError(s.securityError)
       })
     }
@@ -61,7 +92,23 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
     setTestResults((r) => ({ ...r, [service]: undefined }))
     try {
       const result = await window.api.testConnection(
-        { ...modelUpdate, tavilyApiKey, embeddingEnabled, embeddingModel, embeddingApiKey, embeddingBaseURL },
+        {
+          ...modelUpdate,
+          tavilyApiKey,
+          embeddingEnabled,
+          embeddingModel,
+          embeddingApiKey,
+          embeddingBaseURL,
+          ttsEnabled,
+          ttsBaseURL: ttsBaseURL.trim(),
+          ttsModel: ttsModel.trim() || 'tts-1',
+          ttsVoice: ttsVoice.trim() || 'alloy',
+          ttsApiKey,
+          sttEnabled,
+          sttBaseURL: sttBaseURL.trim(),
+          sttModel: sttModel.trim() || 'whisper-1',
+          sttApiKey,
+        },
         service,
       )
       setTestResults((r) => ({ ...r, [service]: result }))
@@ -77,25 +124,42 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
       ...modelUpdate, focusMode, characterName, memoryEnabled,
       embeddingEnabled, embeddingModel, embeddingBaseURL, vectorWeight,
       clearTavilyApiKey, clearEmbeddingApiKey,
+      ttsEnabled,
+      ttsBaseURL: ttsBaseURL.trim(),
+      ttsModel: ttsModel.trim() || 'tts-1',
+      ttsVoice: ttsVoice.trim() || 'alloy',
+      clearTtsApiKey,
+      sttEnabled,
+      sttBaseURL: sttBaseURL.trim(),
+      sttModel: sttModel.trim() || 'whisper-1',
+      clearSttApiKey,
     }
     if (tavilyApiKey.trim()) update.tavilyApiKey = tavilyApiKey.trim()
     if (embeddingApiKey.trim()) {
       update.embeddingApiKey = embeddingApiKey.trim()
     }
+    if (ttsApiKey.trim()) update.ttsApiKey = ttsApiKey.trim()
+    if (sttApiKey.trim()) update.sttApiKey = sttApiKey.trim()
 
     const result = await window.api.setSettings(update)
     setHasTavilyApiKey(result.hasTavilyApiKey)
     setHasEmbeddingApiKey(result.hasEmbeddingApiKey)
+    setHasTtsApiKey(result.hasTtsApiKey)
+    setHasSttApiKey(result.hasSttApiKey)
     setSecurityError(result.securityError)
     setSettingsView(result)
     if (result.securityError) return
 
     setTavilyApiKey('')
     setEmbeddingApiKey('')
+    setTtsApiKey('')
+    setSttApiKey('')
     setClearTavilyApiKey(false)
     setClearEmbeddingApiKey(false)
-    // 同步内存中的角色名与专注模式，标题栏立即生效（无需重启）
-    useChatStore.setState({ characterName, focusMode })
+    setClearTtsApiKey(false)
+    setClearSttApiKey(false)
+    // 同步内存中的角色名、专注模式与语音开关，界面立即生效（无需重启）
+    useChatStore.setState({ characterName, focusMode, ttsEnabled, sttEnabled })
     setSaved(true)
     setTimeout(() => setSaved(false), 2000)
   }
@@ -258,6 +322,155 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
               </div>
             </>
           )}
+
+          {/* 语音合成（可选 HTTP TTS） */}
+          <div className="border-t border-surface-200 dark:border-surface-700/30 pt-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-medium text-surface-600 dark:text-surface-300">
+                  语音合成（可选 HTTP TTS）
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTtsExpanded((v) => !v)}
+                  className="text-[10px] text-amber-600 dark:text-amber-400 hover:underline"
+                >
+                  {ttsExpanded ? '收起' : '配置'}
+                </button>
+              </div>
+              <ToggleField
+                label={ttsEnabled ? '已开启' : '未开启'}
+                checked={ttsEnabled}
+                onChange={(checked) => {
+                  setTtsEnabled(checked)
+                  if (checked) setTtsExpanded(true)
+                }}
+              />
+            </div>
+            <p className="text-[10px] text-surface-400 dark:text-surface-500">
+              仅在开启并主动触发时调用配置的 HTTP 接口。
+            </p>
+            {ttsExpanded && (
+              <div className="space-y-3 pt-1">
+                <InputField
+                  label="TTS 接口地址"
+                  value={ttsBaseURL}
+                  onChange={setTtsBaseURL}
+                  placeholder="留空则跟随当前 OpenAI/自定义端点"
+                  hint="OpenAI 兼容 /audio/speech 接口根地址"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <InputField
+                    label="TTS 模型"
+                    value={ttsModel}
+                    onChange={setTtsModel}
+                    placeholder="tts-1"
+                    hint="默认 tts-1"
+                  />
+                  <InputField
+                    label="TTS 音色"
+                    value={ttsVoice}
+                    onChange={setTtsVoice}
+                    placeholder="alloy"
+                    hint="默认 alloy"
+                  />
+                </div>
+                <InputField
+                  label="TTS API Key"
+                  value={ttsApiKey}
+                  onChange={(value) => {
+                    setTtsApiKey(value)
+                    if (value) setClearTtsApiKey(false)
+                  }}
+                  placeholder={hasTtsApiKey ? '已安全保存；留空保持不变' : '留空则跟随当前主 API Key'}
+                  type="password"
+                  hint={
+                    clearTtsApiKey
+                      ? '保存后将删除独立 TTS API Key'
+                      : hasTtsApiKey
+                        ? '密钥已由 Windows 安全存储加密；输入新值可替换'
+                        : '可选；留空时跟随当前 OpenAI / 自定义主密钥'
+                  }
+                  configured={hasTtsApiKey}
+                  clearPending={clearTtsApiKey}
+                  onClear={() => setClearTtsApiKey((value) => !value)}
+                  onTest={() => { void handleTest('tts') }}
+                  testing={testing['tts']}
+                  testResult={testResults['tts']}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* 语音输入（可选按住说话 STT） */}
+          <div className="border-t border-surface-200 dark:border-surface-700/30 pt-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-medium text-surface-600 dark:text-surface-300">
+                  语音输入（可选按住说话 STT）
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSttExpanded((v) => !v)}
+                  className="text-[10px] text-amber-600 dark:text-amber-400 hover:underline"
+                >
+                  {sttExpanded ? '收起' : '配置'}
+                </button>
+              </div>
+              <ToggleField
+                label={sttEnabled ? '已开启' : '未开启'}
+                checked={sttEnabled}
+                onChange={(checked) => {
+                  setSttEnabled(checked)
+                  if (checked) setSttExpanded(true)
+                }}
+              />
+            </div>
+            <p className="text-[10px] text-surface-400 dark:text-surface-500">
+              仅在开启并主动触发时调用配置的 HTTP 接口。
+            </p>
+            {sttExpanded && (
+              <div className="space-y-3 pt-1">
+                <InputField
+                  label="STT 接口地址"
+                  value={sttBaseURL}
+                  onChange={setSttBaseURL}
+                  placeholder="留空则跟随当前 OpenAI/自定义端点"
+                  hint="OpenAI 兼容 /audio/transcriptions 接口根地址"
+                />
+                <InputField
+                  label="STT 模型"
+                  value={sttModel}
+                  onChange={setSttModel}
+                  placeholder="whisper-1"
+                  hint="默认 whisper-1"
+                />
+                <InputField
+                  label="STT API Key"
+                  value={sttApiKey}
+                  onChange={(value) => {
+                    setSttApiKey(value)
+                    if (value) setClearSttApiKey(false)
+                  }}
+                  placeholder={hasSttApiKey ? '已安全保存；留空保持不变' : '留空则跟随当前主 API Key'}
+                  type="password"
+                  hint={
+                    clearSttApiKey
+                      ? '保存后将删除独立 STT API Key'
+                      : hasSttApiKey
+                        ? '密钥已由 Windows 安全存储加密；输入新值可替换'
+                        : '可选；留空时跟随当前 OpenAI / 自定义主密钥'
+                  }
+                  configured={hasSttApiKey}
+                  clearPending={clearSttApiKey}
+                  onClear={() => setClearSttApiKey((value) => !value)}
+                  onTest={() => { void handleTest('stt') }}
+                  testing={testing['stt']}
+                  testResult={testResults['stt']}
+                />
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Footer */}

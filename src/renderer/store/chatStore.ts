@@ -5,6 +5,8 @@ import type {
   ConversationSnapshot,
   ConversationUpdate,
   PublicFailure,
+  SessionFileChange,
+  SpeechSttState,
 } from '../../shared/conversation'
 import {
   createConversationClientState,
@@ -44,6 +46,19 @@ interface ChatState {
   setCharacterName: (name: string) => void
   theme: 'light' | 'dark'
   setTheme: (theme: 'light' | 'dark') => void
+  ttsEnabled: boolean
+  sttEnabled: boolean
+  speechSttState: SpeechSttState
+  setSpeechSttState: (sttState: SpeechSttState) => void
+  sttController: { start: () => void; stop: () => void } | null
+  registerSttController: (
+    controller: { start: () => void; stop: () => void } | null,
+  ) => void
+  startStt: () => void
+  stopStt: () => void
+  toggleStt: () => void
+  applySessionChangeRevert: (updatedChange: SessionFileChange) => void
+  replaceSessionChanges: (sessionId: string, changes: SessionFileChange[]) => void
 }
 
 function statusFor(snapshot: ConversationSnapshot): AIStatus {
@@ -123,5 +138,83 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({ theme })
     document.documentElement.classList.toggle('dark', theme === 'dark')
     void window.api.setSettings({ theme })
+  },
+  ttsEnabled: false,
+  sttEnabled: false,
+  speechSttState: { recording: false, transcribing: false, error: null },
+  setSpeechSttState: (speechSttState) => set({ speechSttState }),
+  sttController: null,
+  registerSttController: (sttController) => set({ sttController }),
+  startStt: () => {
+    const controller = get().sttController
+    if (controller) {
+      controller.start()
+      return
+    }
+    const apiWithStt = window.api as { startStt?: () => void }
+    if (typeof apiWithStt.startStt === 'function') {
+      apiWithStt.startStt()
+      return
+    }
+    set({
+      speechSttState: {
+        recording: false,
+        transcribing: false,
+        error: '语音输入尚未初始化，请确认已开启 STT 设置。',
+      },
+    })
+  },
+  stopStt: () => {
+    const controller = get().sttController
+    if (controller) {
+      controller.stop()
+      return
+    }
+    const apiWithStt = window.api as { stopStt?: () => void }
+    if (typeof apiWithStt.stopStt === 'function') {
+      apiWithStt.stopStt()
+    }
+  },
+  toggleStt: () => {
+    if (get().speechSttState.recording) {
+      get().stopStt()
+    } else {
+      get().startStt()
+    }
+  },
+  applySessionChangeRevert: (updatedChange) => {
+    set((state) => {
+      const currentSnapshot = state.conversation.snapshot
+      if (currentSnapshot.sessionId !== updatedChange.sessionId) return state
+      const existing = currentSnapshot.sessionChanges ?? []
+      const hasMatch = existing.some((item) => item.id === updatedChange.id)
+      const nextChanges = hasMatch
+        ? existing.map((item) => (item.id === updatedChange.id ? updatedChange : item))
+        : [updatedChange, ...existing]
+      return {
+        conversation: {
+          ...state.conversation,
+          snapshot: {
+            ...currentSnapshot,
+            sessionChanges: nextChanges,
+          },
+        },
+      }
+    })
+  },
+  replaceSessionChanges: (sessionId, changes) => {
+    set((state) => {
+      const currentSnapshot = state.conversation.snapshot
+      if (currentSnapshot.sessionId !== sessionId) return state
+      return {
+        conversation: {
+          ...state.conversation,
+          snapshot: {
+            ...currentSnapshot,
+            sessionChanges: changes,
+          },
+        },
+      }
+    })
   },
 }))
