@@ -40,9 +40,13 @@ export async function createRunModel(settings: AppSettings, signal?: AbortSignal
       api: 'openai-completions',
       authHeader: true,
       models: [{
-        id: selected.id, name: selected.id, reasoning: false, input: ['text'],
+        id: selected.id,
+        name: selected.id,
+        reasoning: false,
+        input: settings.customSupportsVision ? ['text', 'image'] : ['text'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: 128_000, maxTokens: 8_192,
+        contextWindow: Math.min(2_000_000, Math.max(4_096, Math.round(settings.customContextWindow || 128_000))),
+        maxTokens: 8_192,
       }],
     })
   }

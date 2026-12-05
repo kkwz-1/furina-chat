@@ -3,10 +3,12 @@ import type { AgentSession, AgentSessionEvent, SessionManager } from '@earendil-
 import type { Message, ToolCall } from '../../shared/types'
 import type { ResolvedAppSettings } from '../../shared/settings'
 import {
-  MAX_MESSAGE_LENGTH, type ConversationCommand, type ConversationCommandResult,
+  MAX_MESSAGE_LENGTH, type ApprovalTier, type ConversationCommand, type ConversationCommandResult,
   type ConversationSnapshot, type ConversationUpdate, type AgentSessionSummary,
-  type PublicFailure,
+  type DesktopSnapshotPreview, type PublicFailure, type SessionFileChange, type TrustScope,
 } from '../../shared/conversation'
+import type { DesktopSnapshotMode, DesktopSnapshotStore } from '../agent/desktop-snapshot'
+import type { EditSnapshotStore } from '../agent/edit-snapshots'
 import { PiSessionStore } from '../agent/sessions'
 import { createDesktopSession, type DesktopSessionOptions } from '../agent/session'
 import { projectSession } from '../agent/projection'
@@ -28,12 +30,17 @@ export interface ConversationRuntime {
 }
 export interface DesktopConversationRuntime extends ConversationRuntime {
   listSessions(): Promise<AgentSessionSummary[]>
+  listSessionChanges(): Promise<SessionFileChange[]>
+  revertSessionChange(changeId: string): Promise<SessionFileChange>
+  captureDesktopSnapshot(mode?: DesktopSnapshotMode): Promise<DesktopSnapshotPreview | null>
+  clearDesktopSnapshot(token?: string): Promise<void>
 }
 export type ConversationTurnOrigin = 'text' | 'voice' | 'proactive'
 export interface ConversationTurnRequest {
   origin: ConversationTurnOrigin
   prompt: string
   visibleUserText?: string
+  snapshotToken?: string
 }
 export interface CompanionTurnContext {
   runId: string
@@ -67,6 +74,10 @@ export interface ConversationRuntimeDependencies {
   createSession?(options: DesktopSessionOptions): Promise<AgentSession>
   prepareCompanion?(context: CompanionTurnContext): Promise<CompanionTurnHooks>
   authorizationTimeoutMs?: number
+  editSnapshots?: EditSnapshotStore
+  snapshots?: DesktopSnapshotStore
+  onSpeechText?: (runId: string, text: string, signal: AbortSignal) => void
+  onSpeechReset?: (runId: string) => void
 }
 export class ConversationCancelledError extends Error {
   constructor() { super('Conversation cancelled'); this.name = 'AbortError' }
@@ -88,6 +99,8 @@ interface Run {
 function mapGenerationFailure(error: unknown): PublicFailure {
   const code = error instanceof Error ? error.message : ''
   switch (code) {
+    case 'VISION_NOT_SUPPORTED':
+      return { code: 'VISION_NOT_SUPPORTED', message: '当前模型不支持图片输入，请在设置中开启 Vision 支持或切换支持视觉的模型。' }
     case 'MODEL_NOT_CONFIGURED':
       return { code: 'GENERATION_FAILED', message: '请先在设置中配置模型和 API Key。' }
     case 'MODEL_NOT_FOUND':
@@ -109,10 +122,24 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
   let tail: Promise<unknown> = Promise.resolve()
   const backgroundController = new AbortController()
   let backgroundTail: Promise<void> = Promise.resolve()
-  let approval: { id: string; settle(allowed: boolean): void } | undefined
+  const trustedScopes = new Set<TrustScope>()
+  let approval:
+    | {
+        id: string
+        toolName: string
+        tier?: ApprovalTier
+        trustScope?: TrustScope
+        settle(allowed: boolean, trustSession?: boolean): void
+      }
+    | undefined
   let state: ConversationSnapshot = {
     revision: 0, sessionId: 'initial', messages: [], run: null, failure: null,
     webpageAuthorization: null, toolAuthorization: null, workspacePath: null, legacy: false,
+    trustedScopes: [], sessionChanges: [],
+  }
+  const syncSessionMetadata = () => {
+    state.trustedScopes = [...trustedScopes]
+    state.sessionChanges = legacy || !state.sessionId ? [] : (deps.editSnapshots?.list(state.sessionId) ?? [])
   }
   const scheduleBackground = (work: (signal: AbortSignal) => Promise<void>): void => {
     if (closed || backgroundController.signal.aborted) return
@@ -144,10 +171,13 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
       : projectSession(manager.getBranch(), run?.live, Boolean(run), run?.updates)
   }
   const select = (next: SessionManager) => {
+    trustedScopes.clear()
     manager = next
     legacy = null
-    state = { ...state, sessionId: manager.getSessionId(), ...deps.sessions.metadata(manager),
+    const sessionId = manager.getSessionId()
+    state = { ...state, sessionId, ...deps.sessions.metadata(manager),
       legacy: false, failure: null, run: null, toolAuthorization: null, webpageAuthorization: null }
+    syncSessionMetadata()
     project()
   }
   const ready = deps.sessions.create().then(next => { select(next); publish() })
@@ -162,6 +192,7 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
     current.controller.abort(new ConversationCancelledError())
     approval?.settle(false)
     current.hooks?.reset?.()
+    deps.onSpeechReset?.(current.id)
     publish(false, current.id)
     await current.session?.abort()
     await current.task
@@ -173,12 +204,22 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
     const expiresAt = Date.now() + (deps.authorizationTimeoutMs ?? 180_000)
     return new Promise<boolean>(resolve => {
       const abort = () => settle(false)
-      const settle = (allowed: boolean) => {
+      const settle = (allowed: boolean, trustSession = false) => {
         clearTimeout(timer)
         signal?.removeEventListener('abort', abort)
         current.controller.signal.removeEventListener('abort', abort)
         if (approval?.id === id) {
+          const activeApproval = approval
           approval = undefined
+          if (
+            allowed
+            && trustSession
+            && activeApproval.tier === 'session_trustable'
+            && activeApproval.trustScope
+          ) {
+            trustedScopes.add(activeApproval.trustScope)
+            syncSessionMetadata()
+          }
           state.toolAuthorization = null; state.webpageAuthorization = null
           if (state.run) state.run.phase = 'tool'
           publish()
@@ -186,14 +227,32 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
         resolve(allowed)
       }
       const timer = setTimeout(() => settle(false), Math.max(0, expiresAt - Date.now()))
-      approval = { id, settle }
+      approval = {
+        id,
+        toolName: input.name,
+        tier: input.tier,
+        trustScope: input.trustScope,
+        settle,
+      }
       signal?.addEventListener('abort', abort, { once: true })
       current.controller.signal.addEventListener('abort', abort, { once: true })
-      if (input.name === 'powershell') state.toolAuthorization = {
-        requestId: id, runId: current.id, toolCallId: input.toolCallId,
-        command: input.command ?? '', cwd: input.cwd, expiresAt,
+      if (input.name === 'open_webpage') {
+        state.webpageAuthorization = { requestId: id, runId: current.id, url: input.url ?? '', expiresAt }
+      } else {
+        state.toolAuthorization = {
+          requestId: id,
+          runId: current.id,
+          toolCallId: input.toolCallId,
+          command: input.command ?? (input.path ? `${input.name} ${input.path}` : input.name),
+          cwd: input.cwd,
+          expiresAt,
+          tier: input.tier,
+          trustScope: input.trustScope,
+          origin: input.origin,
+          toolName: input.name,
+          path: input.path,
+        }
       }
-      else state.webpageAuthorization = { requestId: id, runId: current.id, url: input.url ?? '', expiresAt }
       state.run!.phase = 'authorizing'
       publish()
     })
@@ -223,6 +282,7 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
     if (event.type === 'tool_execution_end') {
       current.updates.delete(event.toolCallId)
       state.run!.phase = 'generating'
+      syncSessionMetadata()
     }
     project()
     if ((event.type === 'message_start' || event.type === 'message_update') && event.message.role === 'assistant') {
@@ -238,6 +298,11 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
     if (legacy) return fail('INVALID_COMMAND', '旧历史为只读，请先导入为新会话。')
     const settings = Object.freeze({ ...deps.settingsSnapshot() })
     if (request.origin === 'proactive' && settings.focusMode) return fail('INVALID_COMMAND', '专注模式下已暂停主动对话。')
+    const snapshotImage = request.snapshotToken ? (deps.snapshots?.consume(request.snapshotToken) ?? null) : null
+    const ephemeralImages = snapshotImage ? [snapshotImage] : undefined
+    const visibleUserText = snapshotImage
+      ? `${request.visibleUserText ?? request.prompt}\n[已附带桌面截图]`
+      : request.visibleUserText
     const current: Run = { id: randomUUID(), controller: new AbortController(), hadToolUse: false, updates: new Map() }
     run = current
     state.failure = null
@@ -261,12 +326,14 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
         current.session = await (deps.createSession ?? createDesktopSession)({
           manager, agentDir: deps.sessions.agentDir, workspacePath: state.workspacePath ?? null,
           settings, signal, systemPrompt: current.hooks?.systemPrompt,
-          proactive: request.origin === 'proactive', web: deps.web(settings), authorize,
+          proactive: request.origin === 'proactive', origin: request.origin,
+          ephemeralImages, trustedScopes, editSnapshots: deps.editSnapshots,
+          sessionId: state.sessionId, web: deps.web(settings), authorize,
         })
         signal.throwIfAborted()
         unsubscribe = current.session.subscribe(event => onEvent(current, event))
-        manager.appendCustomEntry('furina-turn', { runId: current.id, origin: request.origin, visibleUserText: request.visibleUserText })
-        if (!manager.getSessionName()) manager.appendSessionInfo(request.visibleUserText?.slice(0, 40) || request.prompt.slice(0, 40))
+        manager.appendCustomEntry('furina-turn', { runId: current.id, origin: request.origin, visibleUserText })
+        if (!manager.getSessionName()) manager.appendSessionInfo(visibleUserText?.slice(0, 40) || request.prompt.slice(0, 40))
         await current.session.prompt(request.prompt, { expandPromptTemplates: false })
         signal.throwIfAborted()
         const last = [...current.session.messages].reverse().find(message => message.role === 'assistant')
@@ -296,8 +363,16 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
         const hadToolUse = current.hadToolUse
         run = undefined
         state.run = null
+        syncSessionMetadata()
         project()
         publish(true, current.id)
+        if (!turnCancelled && !turnFailed && !closed && responseText.trim()) {
+          deps.onSpeechText?.(
+            current.id,
+            responseText,
+            AbortSignal.any([current.controller.signal, backgroundController.signal]),
+          )
+        }
         if (hooks && !turnCancelled && !closed) {
           scheduleBackground(bgSignal =>
             hooks.finish(responseText, { hadToolUse, turnFailed, signal: bgSignal }),
@@ -310,7 +385,14 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
   const handle = async (command: ConversationCommand) => {
     await ready
     if (closed) return result(false)
-    if (command.type === 'send') return begin({ origin: 'text', prompt: command.text, visibleUserText: command.text })
+    if (command.type === 'send') {
+      return begin({
+        origin: command.origin ?? 'text',
+        prompt: command.text,
+        visibleUserText: command.text,
+        snapshotToken: command.snapshotToken,
+      })
+    }
     await cancel()
     try {
       if (command.type === 'newSession') {
@@ -319,8 +401,10 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
         if (command.sessionId.startsWith('chat_')) {
           const document = deps.legacy?.load(command.sessionId)
           if (!document) return fail('SESSION_NOT_FOUND', '找不到该历史。')
+          trustedScopes.clear()
           legacy = document
           state = { ...state, sessionId: command.sessionId, workspacePath: null, legacy: true, failure: null }
+          syncSessionMetadata()
           project()
         } else select(await deps.sessions.open(command.sessionId))
       } else if (command.type === 'importLegacy') {
@@ -333,6 +417,7 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
       } else if (command.type === 'deleteSession') {
         if (command.sessionId.startsWith('chat_')) return fail('INVALID_COMMAND', '旧历史为只读。')
         await deps.sessions.delete(command.sessionId)
+        await deps.editSnapshots?.clearSession(command.sessionId)
         if (command.sessionId === state.sessionId) select(await deps.sessions.create())
       }
       publish(); return result()
@@ -346,8 +431,16 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
   return {
     snapshot,
     execute(command) {
-      if (command.type === 'authorizeWebpage' || command.type === 'authorizeTool') {
-        if (approval?.id === command.requestId) approval.settle(command.allowed)
+      if (command.type === 'authorizeWebpage') {
+        if (approval?.id === command.requestId && approval.toolName === 'open_webpage') {
+          approval.settle(command.allowed, false)
+        }
+        return Promise.resolve(result())
+      }
+      if (command.type === 'authorizeTool') {
+        if (approval?.id === command.requestId && approval.toolName !== 'open_webpage') {
+          approval.settle(command.allowed, command.trustSession)
+        }
         return Promise.resolve(result())
       }
       if (command.type === 'cancel') return cancel().then(() => result())
@@ -356,6 +449,38 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
     startTurn: request => enqueue(async () => { await ready; return begin(request) }),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
     async listSessions() { await ready; return [...await deps.sessions.list(), ...(deps.legacy?.list() ?? []).map(row => ({ ...row, legacy: true }))].sort((a, b) => b.updatedAt - a.updatedAt) },
+    async listSessionChanges() {
+      await ready
+      if (legacy) return []
+      return deps.editSnapshots?.list(state.sessionId) ?? []
+    },
+    revertSessionChange(changeId) {
+      return enqueue(async () => {
+        await ready
+        if (closed || run) throw new Error('SESSION_BUSY')
+        if (legacy || !state.workspacePath || !deps.editSnapshots) {
+          throw new Error('REVERT_UNAVAILABLE')
+        }
+        const reverted = await deps.editSnapshots.revert(state.sessionId, state.workspacePath, changeId)
+        syncSessionMetadata()
+        publish()
+        return reverted
+      })
+    },
+    async captureDesktopSnapshot(mode = 'screen') {
+      if (closed || !deps.snapshots) return null
+      try {
+        return await deps.snapshots.capture(mode)
+      } catch (error) {
+        const code = error instanceof Error ? error.message : ''
+        if (code === 'CLIPBOARD_IMAGE_EMPTY' || code === 'DESKTOP_SNAPSHOT_EMPTY') return null
+        throw error
+      }
+    },
+    clearDesktopSnapshot(token) {
+      deps.snapshots?.clear(token)
+      return Promise.resolve()
+    },
     async shutdown() {
       closed = true
       backgroundController.abort(new ConversationCancelledError())
@@ -364,6 +489,8 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
       await tail
       await backgroundTail
       listeners.clear()
+      deps.snapshots?.dispose()
+      await deps.editSnapshots?.dispose()
     },
   }
 }

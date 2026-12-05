@@ -1,10 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
 import type { AssistantMessage } from '@earendil-works/pi-ai/compat'
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
+import { DesktopSnapshotStore } from '../src/main/agent/desktop-snapshot'
+import { EditSnapshotStore } from '../src/main/agent/edit-snapshots'
 import { PiSessionStore } from '../src/main/agent/sessions'
 import { createDesktopSession } from '../src/main/agent/session'
 import { createDesktopTools } from '../src/main/agent/tools'
@@ -62,6 +64,13 @@ void test('Pi executes guarded write and edit, persists native results before te
   ])
   try {
     await runtime.execute({ type: 'send', commandId: 'send', text: '改写文件' })
+    await until(runtime, state => Boolean(state.toolAuthorization) || !state.run)
+    const prompt = runtime.snapshot().toolAuthorization
+    assert.ok(prompt)
+    assert.equal(prompt.toolName, 'write')
+    assert.equal(prompt.tier, 'session_trustable')
+    assert.equal(prompt.trustScope, 'workspace_edit')
+    await runtime.execute({ type: 'authorizeTool', commandId: 'allow-write', requestId: prompt.requestId, allowed: true, trustSession: true })
     await until(runtime, state => !state.run)
     assert.equal(runtime.snapshot().failure, null)
     assert.equal(await readFile(join(directory, '文件 with space.txt'), 'utf8'), 'hello Pi')
@@ -414,6 +423,244 @@ void test('post-turn background hook does not block run unlocking, serializes ac
     assert.equal(finish2Aborted, true)
   } finally {
     resolveFinish1()
+    await runtime.shutdown()
+  }
+})
+
+void test('runtime enforces three-tier approvals, session trust, voice downgrade, and resets trust on session switch', async (t) => {
+  const directory = resolve(await mkdtemp(join('.cache', 'pi-runtime-tiers-')))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const sessions = new PiSessionStore(join(directory, 'data'))
+  const workspace = join(directory, 'ws')
+  await mkdir(workspace)
+
+  const queuedCalls: Array<{ name: string; arguments: Record<string, unknown> }> = [
+    // Turn 1 (text): write #1 -> asks, grant trustSession -> write #2 auto-allows
+    { name: 'write', arguments: { path: 'a.txt', content: 'first' } },
+    { name: 'write', arguments: { path: 'b.txt', content: 'second' } },
+  ]
+  const runtime = createConversationRuntime({
+    sessions,
+    settingsSnapshot: () => ({ ...DEFAULT_SETTINGS, apiKey: 'test-only', memoryEnabled: false }),
+    web: () => ({ search: () => Promise.resolve(null), fetch: () => Promise.resolve(''), open: () => Promise.resolve('opened') }),
+    createSession: async options => {
+      const session = await createDesktopSession(options)
+      session.agent.streamFunction = model => {
+        const call = queuedCalls.shift()
+        const stream = createAssistantMessageEventStream()
+        const message: AssistantMessage = {
+          role: 'assistant',
+          content: call ? [{ type: 'toolCall', id: `call_${Math.random().toString(36).slice(2, 8)}`, ...call }] : [{ type: 'text', text: '完成。' }],
+          api: model.api, provider: model.provider, model: model.id,
+          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: call ? 'toolUse' : 'stop', timestamp: Date.now(),
+        }
+        stream.push({ type: 'done', reason: call ? 'toolUse' : 'stop', message })
+        return stream
+      }
+      return session
+    },
+  })
+
+  try {
+    await runtime.execute({ type: 'newSession', commandId: 'ws', workspacePath: workspace })
+
+    // Turn 1: text write asks once -> trustSession: true -> 2nd write auto-allows.
+    await runtime.execute({ type: 'send', commandId: 't1', text: 'write two files' })
+    await until(runtime, state => Boolean(state.toolAuthorization) || !state.run)
+    const p1 = runtime.snapshot().toolAuthorization
+    assert.ok(p1)
+    assert.equal(p1.tier, 'session_trustable')
+    assert.equal(p1.trustScope, 'workspace_edit')
+    assert.equal(p1.origin, 'text')
+    await runtime.execute({ type: 'authorizeTool', commandId: 'a1', requestId: p1.requestId, allowed: true, trustSession: true })
+    await until(runtime, state => !state.run)
+    assert.deepEqual(runtime.snapshot().trustedScopes, ['workspace_edit'])
+    assert.equal(await readFile(join(workspace, 'a.txt'), 'utf8'), 'first')
+    assert.equal(await readFile(join(workspace, 'b.txt'), 'utf8'), 'second')
+
+    // Turn 2: voice write still asks (per_call), cannot grant trust, and denied write is blocked cleanly.
+    queuedCalls.push({ name: 'write', arguments: { path: 'voice.txt', content: 'from voice' } })
+    await runtime.execute({ type: 'send', commandId: 't2', text: '语音写入', origin: 'voice' })
+    await until(runtime, state => Boolean(state.toolAuthorization) || !state.run)
+    const pVoice = runtime.snapshot().toolAuthorization
+    assert.ok(pVoice)
+    assert.equal(pVoice.tier, 'per_call')
+    assert.equal(pVoice.trustScope, undefined)
+    assert.equal(pVoice.origin, 'voice')
+    await runtime.execute({ type: 'authorizeTool', commandId: 'a-voice', requestId: pVoice.requestId, allowed: false, trustSession: true })
+    await until(runtime, state => !state.run)
+    assert.deepEqual(runtime.snapshot().trustedScopes, ['workspace_edit'])
+    const deniedTool = runtime.snapshot().messages.flatMap(m => m.toolCalls ?? []).at(-1)
+    assert.equal(deniedTool?.status, 'error')
+    assert.match(deniedTool?.result ?? '', /denied this operation/i)
+    await assert.rejects(stat(join(workspace, 'voice.txt')))
+
+    // Turn 3: open_webpage always asks via webpageAuthorization; unsafe powershell always asks per_call.
+    queuedCalls.push(
+      { name: 'open_webpage', arguments: { url: 'https://example.com' } },
+      { name: 'powershell', arguments: { command: "Write-Output 'unsafe'; exit 0" } },
+    )
+    await runtime.execute({ type: 'send', commandId: 't3', text: 'open and run' })
+    await until(runtime, state => Boolean(state.webpageAuthorization) || !state.run)
+    const webPrompt = runtime.snapshot().webpageAuthorization
+    assert.ok(webPrompt)
+    assert.equal(webPrompt.url, 'https://example.com')
+    await runtime.execute({ type: 'authorizeWebpage', commandId: 'a-web', requestId: webPrompt.requestId, allowed: true })
+
+    await until(runtime, state => Boolean(state.toolAuthorization) || !state.run)
+    const psPrompt = runtime.snapshot().toolAuthorization
+    assert.ok(psPrompt)
+    assert.equal(psPrompt.tier, 'per_call')
+    assert.equal(psPrompt.trustScope, undefined)
+    await runtime.execute({ type: 'authorizeTool', commandId: 'a-ps', requestId: psPrompt.requestId, allowed: true, trustSession: true })
+    await until(runtime, state => !state.run)
+    assert.deepEqual(runtime.snapshot().trustedScopes, ['workspace_edit'])
+
+    // Switching to a new session clears trustedScopes.
+    await runtime.execute({ type: 'newSession', commandId: 'clear-trust', workspacePath: workspace })
+    assert.deepEqual(runtime.snapshot().trustedScopes, [])
+  } finally {
+    await runtime.shutdown()
+  }
+})
+
+void test('runtime wires DesktopSnapshotStore one-shot vision, VISION_NOT_SUPPORTED failure, and EditSnapshotStore revert', async (t) => {
+  const directory = resolve(await mkdtemp(join('.cache', 'pi-runtime-vision-edit-')))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const sessions = new PiSessionStore(join(directory, 'data'))
+  const workspace = join(directory, 'ws')
+  await mkdir(workspace)
+  await writeFile(join(workspace, 'existing.txt'), 'line1\nline2\n', 'utf8')
+
+  const editSnapshots = new EditSnapshotStore({ snapshotRoot: join(directory, 'edit-snapshots') })
+  const sentinelBase64 = 'UlVOVElNRV9WSVNJT05fU0VOVElORUw='
+  const snapshots = new DesktopSnapshotStore({
+    captureScreen: () => Promise.resolve({
+      data: sentinelBase64,
+      mimeType: 'image/png',
+      sourceLabel: '主屏幕',
+      width: 1280,
+      height: 720,
+    }),
+    captureClipboard: () => Promise.resolve(null),
+  })
+
+  let supportsVision = false
+  const observedImagesInModel: unknown[] = []
+  const speechTexts: string[] = []
+  const speechResets: string[] = []
+  const queuedCalls: Array<{ name: string; arguments: Record<string, unknown> }> = []
+
+  const runtime = createConversationRuntime({
+    sessions,
+    editSnapshots,
+    snapshots,
+    onSpeechText: (_runId, text) => { speechTexts.push(text) },
+    onSpeechReset: runId => { speechResets.push(runId) },
+    settingsSnapshot: () => ({
+      ...DEFAULT_SETTINGS,
+      apiKey: 'test-only',
+      memoryEnabled: false,
+      customSupportsVision: supportsVision,
+    }),
+    web: () => ({ search: () => Promise.resolve(null), fetch: () => Promise.resolve(''), open: () => Promise.resolve('') }),
+    createSession: async options => {
+      const session = await createDesktopSession(options)
+      session.agent.streamFunction = (model, context) => {
+        for (const msg of context.messages) {
+          if (msg.role === 'user' && Array.isArray(msg.content)) {
+            for (const block of msg.content) {
+              if (block.type === 'image') observedImagesInModel.push(block)
+            }
+          }
+        }
+        const call = queuedCalls.shift()
+        const stream = createAssistantMessageEventStream()
+        const message: AssistantMessage = {
+          role: 'assistant',
+          content: call ? [{ type: 'toolCall', id: `call_${Math.random().toString(36).slice(2, 8)}`, ...call }] : [{ type: 'text', text: '已处理完成。' }],
+          api: model.api, provider: model.provider, model: model.id,
+          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: call ? 'toolUse' : 'stop', timestamp: Date.now(),
+        }
+        stream.push({ type: 'done', reason: call ? 'toolUse' : 'stop', message })
+        return stream
+      }
+      return session
+    },
+  })
+
+  try {
+    await runtime.execute({ type: 'newSession', commandId: 'ws', workspacePath: workspace })
+
+    // Empty clipboard capture returns null cleanly.
+    assert.equal(await runtime.captureDesktopSnapshot('clipboard'), null)
+
+    // 1. Vision disabled -> VISION_NOT_SUPPORTED failure, token consumed once.
+    const snap1 = await runtime.captureDesktopSnapshot('screen')
+    assert.ok(snap1)
+    await runtime.execute({ type: 'send', commandId: 'vis-fail', text: '看下屏幕', snapshotToken: snap1.token })
+    await until(runtime, state => !state.run)
+    assert.equal(runtime.snapshot().failure?.code, 'VISION_NOT_SUPPORTED')
+    assert.match(runtime.snapshot().failure?.message ?? '', /不支持图片输入/)
+    assert.equal(snapshots.consume(snap1.token), null)
+
+    // 2. Clear snapshot explicitly.
+    const snapCleared = await runtime.captureDesktopSnapshot('screen')
+    assert.ok(snapCleared)
+    await runtime.clearDesktopSnapshot(snapCleared.token)
+    assert.equal(snapshots.consume(snapCleared.token), null)
+
+    // 3. Vision enabled + write/edit/failing-edit -> EditSnapshotStore + revertSessionChange.
+    supportsVision = true
+    const snap2 = await runtime.captureDesktopSnapshot('screen')
+    assert.ok(snap2)
+    queuedCalls.push(
+      { name: 'write', arguments: { path: 'created.txt', content: 'brand new' } },
+      { name: 'edit', arguments: { path: 'existing.txt', edits: [{ oldText: 'line1', newText: 'line1-edited' }] } },
+      { name: 'edit', arguments: { path: 'existing.txt', edits: [{ oldText: 'NOT_PRESENT', newText: 'x' }] } },
+    )
+    await runtime.execute({ type: 'send', commandId: 'vis-ok', text: '修改文件', snapshotToken: snap2.token })
+    await until(runtime, state => Boolean(state.toolAuthorization) || !state.run)
+    const writePrompt = runtime.snapshot().toolAuthorization
+    assert.ok(writePrompt)
+    await runtime.execute({ type: 'authorizeTool', commandId: 'trust-edits', requestId: writePrompt.requestId, allowed: true, trustSession: true })
+    await until(runtime, state => !state.run)
+
+    assert.equal(runtime.snapshot().failure, null)
+    assert.equal(observedImagesInModel.length > 0, true)
+    assert.deepEqual(observedImagesInModel[0], { type: 'image', data: sentinelBase64, mimeType: 'image/png' })
+    assert.deepEqual(speechTexts, ['已处理完成。'])
+    assert.equal(speechResets.length, 0)
+
+    // Persisted JSONL has text placeholder and zero raw base64.
+    const sessionId = runtime.snapshot().sessionId
+    const restored = await new PiSessionStore(sessions.agentDir).open(sessionId)
+    const jsonl = await readFile(restored.getSessionFile()!, 'utf8')
+    assert.equal(jsonl.includes(sentinelBase64), false)
+    assert.match(runtime.snapshot().messages[0]?.content ?? '', /已附带桌面截图/)
+
+    // Only the 2 succeeded edits were committed (the failed edit was discarded).
+    const changes = await runtime.listSessionChanges()
+    assert.equal(changes.length, 2)
+    assert.equal(changes[0].relativePath, 'existing.txt')
+    assert.equal(changes[1].relativePath, 'created.txt')
+    assert.equal(await readFile(join(workspace, 'existing.txt'), 'utf8'), 'line1-edited\nline2\n')
+    assert.equal(await readFile(join(workspace, 'created.txt'), 'utf8'), 'brand new')
+
+    // Revert both changes and verify exact restoration.
+    const revertedExisting = await runtime.revertSessionChange(changes[0].id)
+    assert.equal(revertedExisting.reverted, true)
+    assert.equal(await readFile(join(workspace, 'existing.txt'), 'utf8'), 'line1\nline2\n')
+
+    const revertedCreated = await runtime.revertSessionChange(changes[1].id)
+    assert.equal(revertedCreated.reverted, true)
+    await assert.rejects(stat(join(workspace, 'created.txt')))
+    assert.equal(runtime.snapshot().sessionChanges?.every(change => change.reverted), true)
+  } finally {
     await runtime.shutdown()
   }
 })
