@@ -40,3 +40,33 @@ void test('window registry always resolves the latest live window and its sender
   assert.equal(registry.getMascot(), null)
   assert.equal(registry.isMascotSender(mascot.webContents), false)
 })
+
+void test('window registry manages quickbar slot and preserves backward-compatible set', () => {
+  const registry = createWindowRegistry<FakeWindow>()
+  const main = fakeWindow(10)
+  const mascot = fakeWindow(11)
+  const quickbar = fakeWindow(12)
+  const recreatedQuickbar = fakeWindow(13)
+
+  registry.set({ main, mascot })
+  assert.equal(registry.getQuickBar(), null)
+  assert.equal(registry.isQuickBarSender(main.webContents), false)
+
+  registry.setQuickBar(quickbar)
+  assert.equal(registry.getQuickBar(), quickbar)
+  assert.equal(registry.isQuickBarSender(quickbar.webContents), true)
+  assert.equal(registry.isMainSender(quickbar.webContents), false)
+
+  // Calling set without quickbar keeps existing quickbar reference
+  registry.set({ main, mascot })
+  assert.equal(registry.getQuickBar(), quickbar)
+
+  registry.set({ main, mascot, quickbar: recreatedQuickbar })
+  assert.equal(registry.getQuickBar(), recreatedQuickbar)
+  assert.equal(registry.isQuickBarSender(quickbar.webContents), false)
+  assert.equal(registry.isQuickBarSender(recreatedQuickbar.webContents), true)
+
+  recreatedQuickbar.destroyed = true
+  assert.equal(registry.getQuickBar(), null)
+  assert.equal(registry.isQuickBarSender(recreatedQuickbar.webContents), false)
+})
