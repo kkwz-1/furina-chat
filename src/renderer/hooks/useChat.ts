@@ -2,6 +2,11 @@ import { useCallback, useEffect } from 'react'
 import type { ConversationUpdate } from '../../shared/conversation'
 import { useChatStore } from '../store/chatStore'
 
+export interface SendMessageOptions {
+  origin?: 'text' | 'voice'
+  snapshotToken?: string
+}
+
 export function useChat() {
   useEffect(() => {
     let disposed = false
@@ -15,6 +20,18 @@ export function useChat() {
       if (disposed) return
       useChatStore.getState().applyConversationSnapshot(snapshot)
     })
+    void window.api
+      .getSettings()
+      .then((settings) => {
+        if (disposed) return
+        useChatStore.setState({
+          ttsEnabled: Boolean(settings.ttsEnabled),
+          sttEnabled: Boolean(settings.sttEnabled),
+        })
+      })
+      .catch(() => {
+        // Ignore initial settings sync errors here; App/SettingsDialog also handle errors.
+      })
 
     return () => {
       disposed = true
@@ -22,12 +39,15 @@ export function useChat() {
     }
   }, [])
 
-  const sendMessage = useCallback(async (text: string) => {
-    const trimmed = text.trim()
-    if (!trimmed || useChatStore.getState().isStreaming) return
-    const result = await window.api.send(trimmed)
-    useChatStore.getState().applyConversationResult(result)
-  }, [])
+  const sendMessage = useCallback(
+    async (text: string, options?: SendMessageOptions) => {
+      const trimmed = text.trim()
+      if (!trimmed || useChatStore.getState().isStreaming) return
+      const result = await window.api.send(trimmed, options)
+      useChatStore.getState().applyConversationResult(result)
+    },
+    [],
+  )
 
   const cancelMessage = useCallback(async () => {
     const result = await window.api.cancel()
@@ -41,5 +61,10 @@ export function useChat() {
     isStreaming: useChatStore((state) => state.isStreaming),
     status: useChatStore((state) => state.status),
     failure: useChatStore((state) => state.failure),
+    sttEnabled: useChatStore((state) => state.sttEnabled),
+    speechSttState: useChatStore((state) => state.speechSttState),
+    startStt: useChatStore((state) => state.startStt),
+    stopStt: useChatStore((state) => state.stopStt),
+    toggleStt: useChatStore((state) => state.toggleStt),
   }
 }

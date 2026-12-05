@@ -5,10 +5,14 @@ import ChatInput from './ChatInput'
 import { useChatStore } from '../../store/chatStore'
 import type { PublicFailure } from '../../../shared/conversation'
 import ToolActivity from './ToolActivity'
+import SessionChangesDrawer from './SessionChangesDrawer'
 
 interface ChatWindowProps {
   messages: Message[]
-  onSend: (text: string) => void
+  onSend: (
+    text: string,
+    options?: { origin?: 'text' | 'voice'; snapshotToken?: string },
+  ) => void
   onCancel: () => void
   isStreaming: boolean
   failure: PublicFailure | null
@@ -27,6 +31,12 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
   const snapshot = useChatStore(s => s.conversation.snapshot)
   const focusMode = useChatStore(s => s.focusMode)
   const [workspaceError, setWorkspaceError] = useState('')
+  const [changesDrawerOpen, setChangesDrawerOpen] = useState(false)
+  const sessionChangesCount = snapshot.sessionChanges?.length ?? 0
+
+  useEffect(() => {
+    setChangesDrawerOpen(false)
+  }, [snapshot.sessionId])
   const chooseWorkspace = async () => {
     try {
       const workspacePath = await window.api.chooseWorkspace()
@@ -79,7 +89,19 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
             </span>
           )}
         </div>
-        {!snapshot.legacy && <button className="shrink-0 text-amber-600 dark:text-amber-400" onClick={() => { void chooseWorkspace() }} title="选择目录并新建对话">{snapshot.workspacePath ? '更换工作区' : '选择工作区'}</button>}
+        <div className="flex items-center gap-2 shrink-0">
+          {sessionChangesCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setChangesDrawerOpen(true)}
+              className="shrink-0 rounded-md border border-surface-300 dark:border-surface-700 bg-surface-100 dark:bg-surface-800 px-2 py-0.5 text-[11px] font-medium text-surface-700 dark:text-surface-200 hover:border-amber-500/40 hover:text-amber-600 dark:hover:text-amber-400 transition-colors"
+              title="查看并撤销当前会话的文件修改"
+            >
+              改动 ({sessionChangesCount})
+            </button>
+          )}
+          {!snapshot.legacy && <button className="shrink-0 text-amber-600 dark:text-amber-400" onClick={() => { void chooseWorkspace() }} title="选择目录并新建对话">{snapshot.workspacePath ? '更换工作区' : '选择工作区'}</button>}
+        </div>
       </div>
       {workspaceError && <p role="alert" className="px-5 pt-2 text-xs text-red-400">{workspaceError}</p>}
       {/* 消息区域 */}
@@ -130,6 +152,11 @@ const ChatWindow: React.FC<ChatWindowProps> = ({
         isStreaming={isStreaming}
       />
       )}
+
+      <SessionChangesDrawer
+        isOpen={changesDrawerOpen}
+        onClose={() => setChangesDrawerOpen(false)}
+      />
     </div>
   )
 }
