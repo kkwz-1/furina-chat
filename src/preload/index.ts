@@ -4,6 +4,10 @@ import type {
   ConversationCommandResult,
   ConversationSnapshot,
   ConversationUpdate,
+  DesktopSnapshotPreview,
+  SessionFileChange,
+  SpeechAudioPacket,
+  SpeechSttState,
 } from '../shared/conversation'
 import type {
   SettingsUpdate,
@@ -30,6 +34,21 @@ const IPC_CHANNELS = {
   WINDOW_MAXIMIZE: 'window:maximize',
   WINDOW_CLOSE: 'window:close',
   MASCOT_TOGGLE: 'mascot:show',
+  SESSION_CHANGES_LIST: 'session:changes-list',
+  SESSION_CHANGE_REVERT: 'session:change-revert',
+  SNAPSHOT_CAPTURE: 'snapshot:capture',
+  SNAPSHOT_CLEAR: 'snapshot:clear',
+  QUICKBAR_TOGGLE: 'quickbar:toggle',
+  QUICKBAR_HIDE: 'quickbar:hide',
+  QUICKBAR_OPEN_MAIN: 'quickbar:open-main',
+  SPEECH_AUDIO_PLAY: 'speech:audio-play',
+  SPEECH_AUDIO_RESET: 'speech:audio-reset',
+  SPEECH_PLAYBACK_STATE: 'speech:playback-state',
+  SPEECH_MOUTH_LEVEL: 'speech:mouth-level',
+  SPEECH_TRANSCRIBE: 'speech:transcribe',
+  SPEECH_STT_START: 'speech:stt-start',
+  SPEECH_STT_STOP: 'speech:stt-stop',
+  SPEECH_STT_STATE: 'speech:stt-state',
 } as const
 
 let commandSequence = 0
@@ -58,7 +77,17 @@ function listen<T>(
 }
 
 contextBridge.exposeInMainWorld('api', {
-  send: (text: string) => execute({ type: 'send', commandId: createCommandId(), text }),
+  send: (
+    text: string,
+    options?: { origin?: 'text' | 'voice'; snapshotToken?: string },
+  ) =>
+    execute({
+      type: 'send',
+      commandId: createCommandId(),
+      text,
+      ...(options?.origin ? { origin: options.origin } : {}),
+      ...(options?.snapshotToken ? { snapshotToken: options.snapshotToken } : {}),
+    }),
   cancel: () =>
     execute({ type: 'cancel', commandId: createCommandId() }),
   switchSession: (sessionId: string) =>
@@ -72,7 +101,14 @@ contextBridge.exposeInMainWorld('api', {
   chooseWorkspace: (): Promise<string | null> => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CHOOSE),
   getModels: () => ipcRenderer.invoke(IPC_CHANNELS.MODELS_LIST),
   importLegacy: (sessionId: string) => execute({ type: 'importLegacy', commandId: createCommandId(), sessionId }),
-  authorizeTool: (requestId: string, allowed: boolean) => execute({ type: 'authorizeTool', commandId: createCommandId(), requestId, allowed }),
+  authorizeTool: (requestId: string, allowed: boolean, trustSession?: boolean) =>
+    execute({
+      type: 'authorizeTool',
+      commandId: createCommandId(),
+      requestId,
+      allowed,
+      ...(typeof trustSession === 'boolean' ? { trustSession } : {}),
+    }),
   deleteSession: (sessionId: string) =>
     execute({
       type: 'deleteSession',
@@ -91,6 +127,16 @@ contextBridge.exposeInMainWorld('api', {
   onConversationUpdate: (
     callback: (update: ConversationUpdate) => void,
   ) => listen(IPC_CHANNELS.CONVERSATION_UPDATE, callback),
+  captureDesktopSnapshot: (
+    mode: 'screen' | 'clipboard' = 'screen',
+  ): Promise<DesktopSnapshotPreview | null> =>
+    ipcRenderer.invoke(IPC_CHANNELS.SNAPSHOT_CAPTURE, mode),
+  clearDesktopSnapshot: (token?: string): Promise<void> =>
+    ipcRenderer.invoke(IPC_CHANNELS.SNAPSHOT_CLEAR, token),
+  listSessionChanges: (): Promise<SessionFileChange[]> =>
+    ipcRenderer.invoke(IPC_CHANNELS.SESSION_CHANGES_LIST),
+  revertSessionChange: (changeId: string): Promise<SessionFileChange> =>
+    ipcRenderer.invoke(IPC_CHANNELS.SESSION_CHANGE_REVERT, changeId),
 
   getSettings: (): Promise<SettingsView> =>
     ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_GET),
@@ -121,4 +167,37 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.send(IPC_CHANNELS.WINDOW_CLOSE),
   toggleMascot: () =>
     ipcRenderer.send(IPC_CHANNELS.MASCOT_TOGGLE),
+  toggleQuickBar: () =>
+    ipcRenderer.send(IPC_CHANNELS.QUICKBAR_TOGGLE),
+  hideQuickBar: () =>
+    ipcRenderer.send(IPC_CHANNELS.QUICKBAR_HIDE),
+  openMainFromQuickBar: () =>
+    ipcRenderer.send(IPC_CHANNELS.QUICKBAR_OPEN_MAIN),
+  onSpeechAudioPlay: (
+    callback: (packet: SpeechAudioPacket) => void,
+  ) => listen(IPC_CHANNELS.SPEECH_AUDIO_PLAY, callback),
+  onSpeechAudioReset: (
+    callback: (payload?: { runId?: string | null }) => void,
+  ) => listen(IPC_CHANNELS.SPEECH_AUDIO_RESET, callback),
+  reportSpeechPlayback: (
+    state: { playing: boolean; runId?: string | null },
+  ) => ipcRenderer.send(IPC_CHANNELS.SPEECH_PLAYBACK_STATE, state),
+  reportMouthLevel: (level: number) =>
+    ipcRenderer.send(IPC_CHANNELS.SPEECH_MOUTH_LEVEL, level),
+  transcribeSpeech: (
+    audio: Uint8Array,
+    mimeType: string,
+    language?: string,
+  ): Promise<{ ok: boolean; text?: string; error?: string }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.SPEECH_TRANSCRIBE, {
+      audio,
+      mimeType,
+      ...(language !== undefined ? { language } : {}),
+    }),
+  onSpeechSttStart: (callback: () => void) =>
+    listen(IPC_CHANNELS.SPEECH_STT_START, () => callback()),
+  onSpeechSttStop: (callback: () => void) =>
+    listen(IPC_CHANNELS.SPEECH_STT_STOP, () => callback()),
+  reportSpeechSttState: (state: SpeechSttState) =>
+    ipcRenderer.send(IPC_CHANNELS.SPEECH_STT_STATE, state),
 })

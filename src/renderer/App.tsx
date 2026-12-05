@@ -7,6 +7,7 @@ import MemoryViewerDialog from './components/memory/MemoryViewerDialog'
 import ToolAuthorizationDialog from './components/chat/ToolAuthorizationDialog'
 import WebpageAuthorizationDialog from './components/chat/WebpageAuthorizationDialog'
 import { useChat } from './hooks/useChat'
+import { useSpeechHost } from './hooks/useSpeechHost'
 import { useChatStore } from './store/chatStore'
 import {
   selectActiveWebpageAuthorization,
@@ -21,6 +22,25 @@ const App: React.FC = () => {
     failure,
   } = useChat()
 
+  const { startStt, stopStt } = useSpeechHost({
+    onSttStateChange: (nextState) => {
+      useChatStore.getState().setSpeechSttState(nextState)
+    },
+    onSubmitTranscript: (text) => sendMessage(text, { origin: 'voice' }),
+  })
+
+  useEffect(() => {
+    useChatStore.getState().registerSttController({
+      start: () => {
+        void startStt()
+      },
+      stop: stopStt,
+    })
+    return () => {
+      useChatStore.getState().registerSttController(null)
+    }
+  }, [startStt, stopStt])
+
   // 仅订阅渲染所需的状态值；稳定 actions 通过 getState() 获取
   const settingsOpen = useChatStore((s) => s.settingsOpen)
   const memoryViewerOpen = useChatStore((s) => s.memoryViewerOpen)
@@ -33,12 +53,17 @@ const App: React.FC = () => {
     Date.now(),
   )
 
-  // 初始化主题与专注模式
+  // 初始化主题、专注模式与语音开关
   useEffect(() => {
     const store = useChatStore.getState()
     window.api.getSettings().then((s) => {
       store.setTheme(s.theme || 'dark')
-      useChatStore.setState({ characterName: '芙宁娜', focusMode: Boolean(s.focusMode) })
+      useChatStore.setState({
+        characterName: '芙宁娜',
+        focusMode: Boolean(s.focusMode),
+        ttsEnabled: Boolean(s.ttsEnabled),
+        sttEnabled: Boolean(s.sttEnabled),
+      })
     }).catch(() => {
       store.setTheme('dark')
     })
@@ -103,8 +128,8 @@ const App: React.FC = () => {
         <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
           <ChatWindow
             messages={messages}
-            onSend={(text) => {
-              void sendMessage(text)
+            onSend={(text, options) => {
+              void sendMessage(text, options)
             }}
             onCancel={() => {
               void cancelMessage()
