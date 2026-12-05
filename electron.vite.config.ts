@@ -23,7 +23,8 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: resolve(__dirname, 'src/preload/index.ts'),
-          mascot: resolve(__dirname, 'src/preload/mascot.ts')
+          mascot: resolve(__dirname, 'src/preload/mascot.ts'),
+          quickbar: resolve(__dirname, 'src/preload/quickbar.ts'),
         }
       }
     }
@@ -36,6 +37,7 @@ export default defineConfig({
         input: {
           index: resolve(__dirname, 'src/renderer/index.html'),
           mascot: resolve(__dirname, 'src/renderer/mascot.html'),
+          quickbar: resolve(__dirname, 'src/renderer/quickbar.html'),
         }
       }
     },

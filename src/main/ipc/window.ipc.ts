@@ -8,6 +8,8 @@ export interface WindowIpcDependencies {
   getMainWindow: WindowGetter
   getMascotWindow: WindowGetter
   ensureMascot?: WindowGetter
+  getQuickBarWindow?: WindowGetter
+  ensureQuickBar?: WindowGetter
 }
 
 function fromWindow(event: IpcMainEvent, window: BrowserWindow | null): boolean {
@@ -22,6 +24,8 @@ export function registerWindowIpc({
   getMainWindow,
   getMascotWindow,
   ensureMascot,
+  getQuickBarWindow,
+  ensureQuickBar,
 }: WindowIpcDependencies): void {
   ipcMain.on(IPC_CHANNELS.WINDOW_MINIMIZE, (event) => {
     const main = getMainWindow()
@@ -50,5 +54,39 @@ export function registerWindowIpc({
     if (!existing) { mascot.show(); return }
     if (mascot.isVisible()) mascot.hide()
     else mascot.show()
+  })
+
+  ipcMain.on(IPC_CHANNELS.QUICKBAR_TOGGLE, (event) => {
+    const existing = getQuickBarWindow?.() ?? null
+    if (!fromWindow(event, getMainWindow()) && !fromWindow(event, existing)) return
+    const quickbar = existing ?? ensureQuickBar?.() ?? null
+    if (!quickbar || quickbar.isDestroyed()) return
+    if (!existing || !quickbar.isVisible()) {
+      quickbar.show()
+      quickbar.focus()
+      return
+    }
+    quickbar.hide()
+  })
+
+  ipcMain.on(IPC_CHANNELS.QUICKBAR_HIDE, (event) => {
+    const quickbar = getQuickBarWindow?.() ?? null
+    if (!fromWindow(event, getMainWindow()) && !fromWindow(event, quickbar)) return
+    if (quickbar && !quickbar.isDestroyed()) {
+      quickbar.hide()
+    }
+  })
+
+  ipcMain.on(IPC_CHANNELS.QUICKBAR_OPEN_MAIN, (event) => {
+    const quickbar = getQuickBarWindow?.() ?? null
+    if (!fromWindow(event, quickbar)) return
+    if (quickbar && !quickbar.isDestroyed()) {
+      quickbar.hide()
+    }
+    const main = getMainWindow()
+    if (!main || main.isDestroyed()) return
+    if (main.isMinimized()) main.restore()
+    main.show()
+    main.focus()
   })
 }
