@@ -38,6 +38,7 @@ const server = createServer((request, response) => {
     modelCalls++
     const calls = [
       { name: 'write', arguments: JSON.stringify({ path: '结果.txt', content: 'Pi smoke 中文' }) },
+      { name: 'edit', arguments: JSON.stringify({ path: '结果.txt', edits: [{ oldText: '中文', newText: '中文 v2' }] }) },
       { name: 'grep', arguments: JSON.stringify({ pattern: 'Pi smoke', path: '结果.txt' }) },
       { name: 'find', arguments: JSON.stringify({ pattern: '*.txt' }) },
       { name: 'powershell', arguments: JSON.stringify({ command: "Write-Output 'terminal smoke'" }) },
@@ -82,7 +83,7 @@ async function run() {
   main.webContents.setBackgroundThrottling(false)
   main.webContents.on('console-message', (_event, level, message) => { if (level >= 3) errors.push(message) })
   await waitFor(async () => js('Boolean(window.api && document.querySelector("textarea"))'))
-  assert.equal(BrowserWindow.getAllWindows().length, 1, 'Mascot window must be created lazily on demand')
+  assert.equal(BrowserWindow.getAllWindows().length, 1, 'Mascot and Quick Bar windows must be created lazily on demand')
   const config = { provider: 'custom', baseURL: `http://127.0.0.1:${server.address().port}/v1`, model: 'smoke-model', apiKey: 'smoke-only-key', focusMode: false }
   const settings = await js(`window.api.setSettings(${JSON.stringify(config)})`)
   assert.equal(settings.hasApiKey, true)
@@ -99,26 +100,61 @@ async function run() {
     if (!snapshot.run) throw new Error(JSON.stringify(snapshot.failure))
     return Boolean(snapshot.toolAuthorization)
   })
-  await waitFor(async () => js('Boolean(document.querySelector("[aria-labelledby=terminal-title]"))'))
+  const writeSnapshot = await js('window.api.getConversationSnapshot()')
+  assert.equal(writeSnapshot.toolAuthorization.toolName, 'write')
+  assert.equal(writeSnapshot.toolAuthorization.tier, 'session_trustable')
+  assert.equal(writeSnapshot.toolAuthorization.trustScope, 'workspace_edit')
+  await waitFor(async () => js('Boolean(document.querySelector("[aria-labelledby=tool-authorization-title]"))'))
   await screenshot('approval.png')
+  await js('window.api.getConversationSnapshot().then(s => window.api.authorizeTool(s.toolAuthorization.requestId, true, true))')
+
+  // edit/grep/find run without re-prompting; powershell still prompts per-call.
+  await waitFor(async () => {
+    const snapshot = await js('window.api.getConversationSnapshot()')
+    if (!snapshot.run) throw new Error(JSON.stringify(snapshot.failure))
+    return snapshot.toolAuthorization?.toolName === 'powershell'
+  })
+  const psSnapshot = await js('window.api.getConversationSnapshot()')
+  assert.equal(psSnapshot.toolAuthorization.tier, 'per_call')
+  assert.equal(psSnapshot.trustedScopes?.includes('workspace_edit'), true)
+  await waitFor(async () => js('Boolean(document.querySelector("[aria-labelledby=tool-authorization-title]"))'))
   await js('window.api.getConversationSnapshot().then(s => window.api.authorizeTool(s.toolAuthorization.requestId, true))')
+
   await waitFor(async () => !(await js('window.api.getConversationSnapshot()')).run)
   const snapshot = await js('window.api.getConversationSnapshot()')
   assert.equal(snapshot.failure, null)
-  assert.equal(readFileSync(join(workspace, '结果.txt'), 'utf8'), 'Pi smoke 中文')
+  assert.equal(snapshot.trustedScopes?.includes('workspace_edit'), true)
+  assert.equal(readFileSync(join(workspace, '结果.txt'), 'utf8'), 'Pi smoke 中文 v2')
   const tools = snapshot.messages.flatMap(message => message.toolCalls ?? [])
-  assert.equal(tools.length, 4)
+  assert.equal(tools.length, 5)
   for (const tool of tools) assert.equal(tool.status, 'done', `${tool.name}: ${tool.result}`)
-  assert.equal(tools[3].exitCode, 0)
+  assert.equal(tools[4].exitCode, 0)
+  const sessionChanges = await js('window.api.listSessionChanges()')
+  assert.equal(Array.isArray(sessionChanges) && sessionChanges.length >= 2, true)
+  assert.equal(sessionChanges.some(change => change.relativePath === '结果.txt' && change.diff.includes('中文 v2')), true)
   await waitFor(async () => js('document.body.innerText.includes("任务完成")'))
   await js('document.querySelectorAll("details").forEach(element => { element.open = true })')
   await screenshot('result.png')
   await js('Array.from(document.querySelectorAll("button")).find(button => button.textContent === "设置").click()')
   await waitFor(async () => js('Boolean(document.querySelector("input[list=pi-models]"))'))
   await screenshot('settings.png')
+
+  // Exercise lazy Quick Bar creation, clean render, and hide.
+  await js('window.api.toggleQuickBar()')
+  let quickbar
+  await waitFor(() => {
+    quickbar = BrowserWindow.getAllWindows().find(window => window !== main && !window.isDestroyed())
+    return Boolean(quickbar)
+  })
+  quickbar.webContents.on('console-message', (_event, level, message) => { if (level >= 3) errors.push(`quickbar: ${message}`) })
+  await waitFor(() => !quickbar.webContents.isLoading())
+  await waitFor(() => quickbar.webContents.executeJavaScript('Boolean(window.quickbarApi && document.querySelector("textarea"))'))
+  await js('window.api.hideQuickBar()')
+  await waitFor(() => !quickbar.isVisible())
+
   assert.equal(errors.length, 0, errors.join('\n'))
   assert.equal(readFileSync(join(profile, 'ai-companion/settings.json'), 'utf8').includes('smoke-only-key'), false)
-  process.stdout.write(`Electron smoke passed (${packaged ? 'packaged archive' : 'development build'}): ${modelCalls} model requests, ${tools.length} tools, encrypted keys, unified session + focusMode toggle, lazy mascot.\nScreenshots: ${profile}\n`)
+  process.stdout.write(`Electron smoke passed (${packaged ? 'packaged archive' : 'development build'}): ${modelCalls} model requests, ${tools.length} tools, tiered approvals + edit snapshots, encrypted keys, unified session + focusMode toggle, lazy mascot + quickbar.\nScreenshots: ${profile}\n`)
 }
 run().then(() => { clearTimeout(timeout); server.close(); app.quit() }, error => {
   process.stderr.write(`${error.stack}\n`); clearTimeout(timeout); server.close(); app.exit(1)

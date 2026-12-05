@@ -1,6 +1,7 @@
 import {
   app,
   BrowserWindow,
+  globalShortcut,
   Menu,
   nativeImage,
   screen,
@@ -13,9 +14,11 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 import {
   getMainWindow,
   getMascotWindow,
+  getQuickBarWindow,
   registerAllIpc,
   setMainWindow,
   setMascotWindow,
+  setQuickBarWindow,
 } from './ipc'
 import { registerMascotIpc } from './ipc/mascot.ipc'
 import { configureSingleInstance } from './windows/single-instance'
@@ -46,6 +49,7 @@ export function setDesktopShutdownHook(hook: DesktopShutdownHook): void {
 function showMainWindow(): void {
   const main = getMainWindow()
   if (!main) return
+  if (process.argv.includes('--smoke-test')) return
   if (main.isMinimized()) main.restore()
   main.show()
   main.focus()
@@ -183,6 +187,59 @@ function createMascotWindow(): BrowserWindow {
   return mascot
 }
 
+function createQuickBarWindow(): BrowserWindow {
+  const workArea = screen.getPrimaryDisplay().workArea
+  const width = 560
+  const height = 220
+
+  const quickbar = new BrowserWindow({
+    show: false,
+    width,
+    height,
+    minWidth: 420,
+    minHeight: 160,
+    x: Math.round(workArea.x + (workArea.width - width) / 2),
+    y: Math.round(workArea.y + Math.max(40, workArea.height * 0.2)),
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    resizable: false,
+    hasShadow: false,
+    skipTaskbar: true,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: join(__dirname, '../preload/quickbar.js'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+    },
+  })
+  setQuickBarWindow(quickbar)
+
+  quickbar.on('blur', () => {
+    if (shutdownComplete || quickbar.isDestroyed()) return
+    quickbar.hide()
+  })
+  quickbar.on('close', (event) => {
+    if (shutdownComplete) return
+    event.preventDefault()
+    quickbar.hide()
+  })
+  quickbar.on('closed', () => {
+    if (getQuickBarWindow() === quickbar) setQuickBarWindow(null)
+  })
+
+  if (isDev && process.env['ELECTRON_RENDERER_URL']) {
+    const baseUrl =
+      process.env['ELECTRON_RENDERER_URL'].replace(/\/?$/, '/')
+    void quickbar.loadURL(`${baseUrl}quickbar.html`)
+  } else {
+    void quickbar.loadFile(join(__dirname, '../renderer/quickbar.html'))
+  }
+  return quickbar
+}
+
 function createTray(): void {
   if (tray) return
 
@@ -242,10 +299,24 @@ if (ownsSingleInstance) {
     createTray()
 
     if (!ipcRegistered) {
-      const runtime = registerAllIpc(main, null, ensureMascotWindow)
+      const runtime = registerAllIpc(
+        main,
+        null,
+        ensureMascotWindow,
+        ensureQuickBarWindow,
+        showMainWindow,
+      )
       setDesktopShutdownHook(() => runtime.shutdown())
-      registerMascotIpc(getMascotWindow)
+      registerMascotIpc(getMascotWindow, {
+        onOpenQuickBar: toggleQuickBarWindow,
+      })
       ipcRegistered = true
+    }
+
+    try {
+      globalShortcut.register('Alt+Space', toggleQuickBarWindow)
+    } catch (error) {
+      console.warn('[Desktop] Failed to register Alt+Space shortcut:', error)
     }
 
     app.on('activate', () => {
@@ -266,12 +337,30 @@ app.on('before-quit', (event) => {
 })
 
 app.on('will-quit', () => {
+  globalShortcut.unregisterAll()
   tray?.destroy()
   tray = null
   setMainWindow(null)
   setMascotWindow(null)
+  setQuickBarWindow(null)
 })
 
 function ensureMascotWindow(): BrowserWindow | null {
   return getMascotWindow() ?? createMascotWindow()
+}
+
+function ensureQuickBarWindow(): BrowserWindow | null {
+  return getQuickBarWindow() ?? createQuickBarWindow()
+}
+
+function toggleQuickBarWindow(): void {
+  const existing = getQuickBarWindow()
+  const quickbar = existing ?? ensureQuickBarWindow()
+  if (!quickbar || quickbar.isDestroyed()) return
+  if (!existing || !quickbar.isVisible()) {
+    quickbar.show()
+    quickbar.focus()
+    return
+  }
+  quickbar.hide()
 }
