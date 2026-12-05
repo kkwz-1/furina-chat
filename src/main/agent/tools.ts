@@ -6,12 +6,42 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import { access, readFile, writeFile, mkdir, stat, readdir } from 'node:fs/promises'
 import { Type, type TSchema, type Static } from 'typebox'
+import type { EditSnapshotStore } from './edit-snapshots'
 import { resolveWorkspacePath } from './workspace'
 
 export interface WebTools {
   search(query: string, signal?: AbortSignal): Promise<string | null>
   fetch(url: string, signal?: AbortSignal): Promise<string>
   open(url: string): Promise<string>
+}
+
+export interface CreateDesktopToolsOptions {
+  editSnapshots?: EditSnapshotStore
+  sessionId?: string
+}
+
+async function withEditSnapshot<T>(
+  editSnapshots: EditSnapshotStore | undefined,
+  sessionId: string | undefined,
+  workspace: string,
+  targetPath: string,
+  run: () => Promise<{ result: T; getAfterContent: () => Promise<string> }>,
+): Promise<T> {
+  const capture = editSnapshots && sessionId
+    ? await editSnapshots.captureBeforeEdit(sessionId, workspace, targetPath)
+    : null
+  try {
+    const { result, getAfterContent } = await run()
+    if (capture && editSnapshots) {
+      await editSnapshots.commitEdit(capture, await getAfterContent())
+    }
+    return result
+  } catch (error) {
+    if (capture && editSnapshots) {
+      await editSnapshots.discardCapture(capture).catch(() => undefined)
+    }
+    throw error
+  }
 }
 
 // Pi validates arguments against parameters before execute. Its TUI renderers
@@ -27,7 +57,9 @@ export interface TerminalResult { exitCode: number | null; durationMs: number }
 export function createDesktopTools(
   workspace: string | null, web: WebTools,
   onTerminalEnd: (id: string, result: TerminalResult) => void,
+  options: CreateDesktopToolsOptions = {},
 ): ToolDefinition[] {
+  const { editSnapshots, sessionId } = options
   const text = (value: string | null) => ({ content: [{ type: 'text' as const, text: value ?? '没有结果。' }], details: {} })
   const tools: ToolDefinition[] = [
     desktopTool({
@@ -53,12 +85,24 @@ export function createDesktopTools(
   const checked = (path: string, writing = false) => resolveWorkspacePath(workspace, path, writing)
   const read = async (path: string) => readFile(await checked(path))
   const checkAccess = async (path: string) => access(await checked(path))
+  const guardedEdit = desktopTool(createEditToolDefinition(workspace, { operations: {
+    readFile: read, access: checkAccess,
+    writeFile: async (path, content) => writeFile(await checked(path), content, 'utf8'),
+  } }))
+  const editExecute = guardedEdit.execute.bind(guardedEdit)
+  guardedEdit.execute = async (id, input, signal, onUpdate, context) => {
+    const args = input as { path: string }
+    return withEditSnapshot(editSnapshots, sessionId, workspace, args.path, async () => {
+      const result = await editExecute(id, input, signal, onUpdate, context)
+      return {
+        result,
+        getAfterContent: async () => readFile(await checked(args.path), 'utf8'),
+      }
+    })
+  }
   tools.push(
     desktopTool(createReadToolDefinition(workspace, { operations: { readFile: read, access: checkAccess } })),
-    desktopTool(createEditToolDefinition(workspace, { operations: {
-      readFile: read, access: checkAccess,
-      writeFile: async (path, content) => writeFile(await checked(path), content, 'utf8'),
-    } })),
+    guardedEdit,
     desktopTool(createLsToolDefinition(workspace, { operations: {
       exists: async path => {
         try {
@@ -91,8 +135,13 @@ export function createDesktopTools(
       if (error.code !== 'ENOENT') throw error
       return ''
     })
-    const result = await writeExecute(id, args, signal, onUpdate, context)
-    return { ...result, details: { diff: generateUnifiedPatch(args.path, before, args.content).slice(0, 32_000) } }
+    return withEditSnapshot(editSnapshots, sessionId, workspace, args.path, async () => {
+      const result = await writeExecute(id, args, signal, onUpdate, context)
+      return {
+        result: { ...result, details: { diff: generateUnifiedPatch(args.path, before, args.content).slice(0, 32_000) } },
+        getAfterContent: () => Promise.resolve(args.content),
+      }
+    })
   }
   tools.push(guardedWrite)
   const localShell = createLocalPowerShellOperations()
