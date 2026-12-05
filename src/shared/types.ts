@@ -58,6 +58,20 @@ export interface AppSettings {
   vectorWeight: number
   // 主题
   theme: 'light' | 'dark'
+  // 自定义模型能力
+  customSupportsVision: boolean
+  customContextWindow: number
+  // HTTP 语音合成（TTS）
+  ttsEnabled: boolean
+  ttsBaseURL: string
+  ttsModel: string
+  ttsVoice: string
+  ttsApiKey: string
+  // HTTP 语音识别（STT）
+  sttEnabled: boolean
+  sttBaseURL: string
+  sttModel: string
+  sttApiKey: string
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -80,6 +94,17 @@ export const DEFAULT_SETTINGS: AppSettings = {
   embeddingBaseURL: '',
   vectorWeight: 0.7,
   theme: 'dark',
+  customSupportsVision: false,
+  customContextWindow: 128_000,
+  ttsEnabled: false,
+  ttsBaseURL: '',
+  ttsModel: 'tts-1',
+  ttsVoice: 'alloy',
+  ttsApiKey: '',
+  sttEnabled: false,
+  sttBaseURL: '',
+  sttModel: 'whisper-1',
+  sttApiKey: '',
 }
 
 // ===== IPC 频道 =====
@@ -117,4 +142,28 @@ export const IPC_CHANNELS = {
   MASCOT_DRAG: 'mascot:drag',
   MASCOT_RESIZE: 'mascot:resize',
   MASCOT_INTERACTIVE: 'mascot:interactive',
+  MASCOT_OPEN_QUICKBAR: 'mascot:open-quickbar',
+  MASCOT_MOUTH_LEVEL: 'mascot:mouth-level',
+  MASCOT_STATUS_BUBBLE: 'mascot:status-bubble',
+
+  // 会话文件改动与桌面快照
+  SESSION_CHANGES_LIST: 'session:changes-list',
+  SESSION_CHANGE_REVERT: 'session:change-revert',
+  SNAPSHOT_CAPTURE: 'snapshot:capture',
+  SNAPSHOT_CLEAR: 'snapshot:clear',
+
+  // 快捷浮窗
+  QUICKBAR_TOGGLE: 'quickbar:toggle',
+  QUICKBAR_HIDE: 'quickbar:hide',
+  QUICKBAR_OPEN_MAIN: 'quickbar:open-main',
+
+  // 语音通道
+  SPEECH_AUDIO_PLAY: 'speech:audio-play',
+  SPEECH_AUDIO_RESET: 'speech:audio-reset',
+  SPEECH_PLAYBACK_STATE: 'speech:playback-state',
+  SPEECH_MOUTH_LEVEL: 'speech:mouth-level',
+  SPEECH_TRANSCRIBE: 'speech:transcribe',
+  SPEECH_STT_START: 'speech:stt-start',
+  SPEECH_STT_STOP: 'speech:stt-stop',
+  SPEECH_STT_STATE: 'speech:stt-state',
 } as const

@@ -304,28 +304,31 @@ void test('SettingsStore loads legacy settings containing retired companionEnabl
   const view = store.loadView()
   assert.equal(view.securityError, undefined)
   assert.equal(view.focusMode, false)
+  assert.equal(view.ttsEnabled, true)
   assert.equal('companionEnabled' in view, false)
-  assert.equal('ttsEnabled' in view, false)
+  assert.equal('ttsEngine' in view, false)
   assert.equal('voicePythonPath' in view, false)
   assert.equal('voiceProactivityEnabled' in view, false)
 
   const resolved = store.loadResolvedSettings()
   assert.equal(resolved.focusMode, false)
+  assert.equal(resolved.ttsEnabled, true)
   assert.equal('companionEnabled' in resolved, false)
-  assert.equal('ttsEnabled' in resolved, false)
+  assert.equal('ttsEngine' in resolved, false)
   assert.equal('voiceModelPath' in resolved, false)
 
   const savedView = store.save({ theme: 'light', focusMode: true })
   assert.equal(savedView.theme, 'light')
   assert.equal(savedView.focusMode, true)
+  assert.equal(savedView.ttsEnabled, true)
   assert.equal(savedView.securityError, undefined)
 
   const persisted = JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, unknown>
   assert.equal(persisted.theme, 'light')
   assert.equal(persisted.focusMode, true)
+  assert.equal(persisted.ttsEnabled, true)
   for (const retiredKey of [
     'companionEnabled',
-    'ttsEnabled',
     'ttsEngine',
     'gptSovitsWorkPath',
     'gptModelPath',
@@ -349,4 +352,155 @@ void test('SettingsStore loads legacy settings containing retired companionEnabl
   ]) {
     assert.equal(retiredKey in persisted, false, `Expected retired key ${retiredKey} to be stripped`)
   }
+})
+
+void test('SettingsStore encrypts ttsApiKey and sttApiKey, sanitizes views, and supports clearing', () => {
+  const directory = createTemporaryDirectory()
+  const settingsPath = join(directory, 'settings.json')
+  const secretsPath = join(directory, 'secrets.dat')
+  const options = {
+    settingsPath,
+    secretStore: new SecretStore({
+      filePath: secretsPath,
+      crypto: createFakeCrypto(),
+    }),
+  }
+  const store = new SettingsStore(options)
+
+  const saved = store.save({
+    ttsEnabled: true,
+    ttsBaseURL: 'https://tts.example.test/v1',
+    ttsModel: 'tts-1-hd',
+    ttsVoice: 'nova',
+    ttsApiKey: 'sk-tts-secret',
+    sttEnabled: true,
+    sttBaseURL: 'https://stt.example.test/v1',
+    sttModel: 'whisper-1',
+    sttApiKey: 'sk-stt-secret',
+  })
+
+  assert.equal(saved.ttsEnabled, true)
+  assert.equal(saved.ttsBaseURL, 'https://tts.example.test/v1')
+  assert.equal(saved.ttsModel, 'tts-1-hd')
+  assert.equal(saved.ttsVoice, 'nova')
+  assert.equal(saved.hasTtsApiKey, true)
+  assert.equal(saved.sttEnabled, true)
+  assert.equal(saved.sttBaseURL, 'https://stt.example.test/v1')
+  assert.equal(saved.sttModel, 'whisper-1')
+  assert.equal(saved.hasSttApiKey, true)
+  assert.equal('ttsApiKey' in saved, false)
+  assert.equal('sttApiKey' in saved, false)
+  assert.equal(JSON.stringify(saved).includes('sk-tts-secret'), false)
+  assert.equal(JSON.stringify(saved).includes('sk-stt-secret'), false)
+
+  const persistedSettings = readFileSync(settingsPath, 'utf8')
+  assert.equal(persistedSettings.includes('sk-tts-secret'), false)
+  assert.equal(persistedSettings.includes('sk-stt-secret'), false)
+
+  const persistedSecrets = readFileSync(secretsPath)
+  assert.equal(persistedSecrets.includes(Buffer.from('sk-tts-secret')), false)
+  assert.equal(persistedSecrets.includes(Buffer.from('sk-stt-secret')), false)
+
+  const restored = new SettingsStore(options)
+  assert.equal(restored.loadResolvedSettings().ttsApiKey, 'sk-tts-secret')
+  assert.equal(restored.loadResolvedSettings().sttApiKey, 'sk-stt-secret')
+
+  restored.save({ ttsApiKey: '', sttApiKey: '   ' })
+  assert.equal(restored.loadResolvedSettings().ttsApiKey, 'sk-tts-secret')
+  assert.equal(restored.loadResolvedSettings().sttApiKey, 'sk-stt-secret')
+
+  const cleared = restored.save({ clearTtsApiKey: true, clearSttApiKey: true })
+  assert.equal(cleared.hasTtsApiKey, false)
+  assert.equal(cleared.hasSttApiKey, false)
+  assert.equal(restored.loadResolvedSettings().ttsApiKey, '')
+  assert.equal(restored.loadResolvedSettings().sttApiKey, '')
+})
+
+void test('SettingsStore validates customSupportsVision and customContextWindow bounds', () => {
+  const directory = createTemporaryDirectory()
+  const settingsPath = join(directory, 'settings.json')
+  const store = new SettingsStore({
+    settingsPath,
+    secretStore: new SecretStore({
+      filePath: join(directory, 'secrets.dat'),
+      crypto: createFakeCrypto(),
+    }),
+  })
+
+  assert.equal(store.loadView().customSupportsVision, false)
+  assert.equal(store.loadView().customContextWindow, 128_000)
+
+  const valid = store.save({
+    customSupportsVision: true,
+    customContextWindow: 256_000,
+  })
+  assert.equal(valid.customSupportsVision, true)
+  assert.equal(valid.customContextWindow, 256_000)
+
+  for (const invalidContextWindow of [4_095, 2_000_001, 64_000.5, Number.NaN, -1]) {
+    const afterInvalid = store.save({
+      customContextWindow: invalidContextWindow,
+    })
+    assert.equal(afterInvalid.customContextWindow, 256_000)
+  }
+
+  const minBoundary = store.save({ customContextWindow: 4_096 })
+  assert.equal(minBoundary.customContextWindow, 4_096)
+  const maxBoundary = store.save({ customContextWindow: 2_000_000 })
+  assert.equal(maxBoundary.customContextWindow, 2_000_000)
+})
+
+void test('SecretStore and SettingsStore remain backward-compatible with v1 secrets.dat lacking speech keys', () => {
+  const directory = createTemporaryDirectory()
+  const settingsPath = join(directory, 'settings.json')
+  const secretsPath = join(directory, 'secrets.dat')
+  const crypto = createFakeCrypto()
+
+  const legacySecretsBlob = crypto.encryptString(
+    JSON.stringify({
+      version: 1,
+      secrets: {
+        apiKey: 'sk-old-main',
+        tavilyApiKey: 'tvly-old',
+        embeddingApiKey: '',
+      },
+    }),
+  )
+  writeFileSync(secretsPath, legacySecretsBlob)
+  writeFileSync(
+    settingsPath,
+    JSON.stringify({
+      schemaVersion: 3,
+      provider: 'custom',
+      hasApiKey: true,
+      hasTavilyApiKey: true,
+      hasEmbeddingApiKey: false,
+      characterName: '芙宁娜',
+      theme: 'dark',
+    }),
+    'utf8',
+  )
+
+  const secretStore = new SecretStore({ filePath: secretsPath, crypto })
+  const loadedSecrets = secretStore.load()
+  assert.equal(loadedSecrets.apiKey, 'sk-old-main')
+  assert.equal(loadedSecrets.tavilyApiKey, 'tvly-old')
+  assert.equal(loadedSecrets.ttsApiKey, undefined)
+  assert.equal(loadedSecrets.sttApiKey, undefined)
+
+  const store = new SettingsStore({ settingsPath, secretStore })
+  const view = store.loadView()
+  assert.equal(view.securityError, undefined)
+  assert.equal(view.hasApiKey, true)
+  assert.equal(view.hasTavilyApiKey, true)
+  assert.equal(view.hasTtsApiKey, false)
+  assert.equal(view.hasSttApiKey, false)
+  assert.equal(store.loadResolvedSettings().ttsApiKey, '')
+  assert.equal(store.loadResolvedSettings().sttApiKey, '')
+
+  const updated = store.save({ ttsApiKey: 'sk-new-tts' })
+  assert.equal(updated.hasApiKey, true)
+  assert.equal(updated.hasTtsApiKey, true)
+  assert.equal(store.loadResolvedSettings().apiKey, 'sk-old-main')
+  assert.equal(store.loadResolvedSettings().ttsApiKey, 'sk-new-tts')
 })

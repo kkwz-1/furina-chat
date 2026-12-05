@@ -8,6 +8,8 @@ export interface StoredSecrets {
   apiKey: string
   tavilyApiKey: string
   embeddingApiKey: string
+  ttsApiKey?: string
+  sttApiKey?: string
 }
 
 export interface SecretCrypto {
@@ -137,6 +139,8 @@ function normalizeSecrets(secrets: StoredSecrets): StoredSecrets {
       typeof secrets.embeddingApiKey === 'string'
         ? secrets.embeddingApiKey
         : '',
+    ...(secrets.ttsApiKey !== undefined ? { ttsApiKey: secrets.ttsApiKey } : {}),
+    ...(secrets.sttApiKey !== undefined ? { sttApiKey: secrets.sttApiKey } : {}),
   }
 }
 
@@ -144,7 +148,9 @@ function isStoredSecrets(value: unknown): value is StoredSecrets {
   if (!value || typeof value !== 'object') return false
   const candidate = value as Record<string, unknown>
   return (
-    ['openaiApiKey', 'anthropicApiKey', 'geminiApiKey'].every((key) => candidate[key] === undefined || typeof candidate[key] === 'string') &&
+    ['openaiApiKey', 'anthropicApiKey', 'geminiApiKey', 'ttsApiKey', 'sttApiKey'].every(
+      (key) => candidate[key] === undefined || typeof candidate[key] === 'string',
+    ) &&
     typeof candidate.apiKey === 'string' &&
     typeof candidate.tavilyApiKey === 'string' &&
     typeof candidate.embeddingApiKey === 'string'

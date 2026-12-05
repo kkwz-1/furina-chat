@@ -10,6 +10,8 @@ export const SECRET_SETTING_KEYS = [
   'openaiApiKey',
   'anthropicApiKey',
   'geminiApiKey',
+  'ttsApiKey',
+  'sttApiKey',
 ] as const
 
 export type SecretSettingKey = (typeof SECRET_SETTING_KEYS)[number]
@@ -42,6 +44,8 @@ export interface SettingsKeyStatus {
   hasApiKey: boolean
   hasTavilyApiKey: boolean
   hasEmbeddingApiKey: boolean
+  hasTtsApiKey: boolean
+  hasSttApiKey: boolean
 }
 
 export interface SettingsDocumentV3
@@ -63,6 +67,8 @@ export interface SettingsUpdate
   clearOpenaiApiKey?: boolean
   clearAnthropicApiKey?: boolean
   clearGeminiApiKey?: boolean
+  clearTtsApiKey?: boolean
+  clearSttApiKey?: boolean
 }
 
 export const DEFAULT_RESOLVED_SETTINGS: ResolvedAppSettings = {

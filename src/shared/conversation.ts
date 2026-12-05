@@ -12,6 +12,47 @@ export interface AgentSessionSummary {
   legacy?: boolean
 }
 
+export type ApprovalTier = 'auto' | 'session_trustable' | 'per_call'
+
+export type TrustScope = 'workspace_edit' | 'safe_readonly_command'
+
+export interface SessionFileChange {
+  id: string
+  sessionId: string
+  relativePath: string
+  existedBefore: boolean
+  diff: string
+  timestamp: number
+  reverted: boolean
+}
+
+export interface DesktopSnapshotPreview {
+  token: string
+  previewDataUrl: string
+  sourceLabel: string
+  width: number
+  height: number
+}
+
+export interface MascotStatusBubble {
+  text: string
+  tone: 'idle' | 'working' | 'approval' | 'done' | 'error'
+  ttlMs?: number
+}
+
+export interface SpeechAudioPacket {
+  runId: string
+  sequence: number
+  mimeType: string
+  data: Uint8Array
+}
+
+export interface SpeechSttState {
+  recording: boolean
+  transcribing: boolean
+  error?: string | null
+}
+
 export type ConversationRunPhase =
   | 'generating'
   | 'tool'
@@ -19,17 +60,30 @@ export type ConversationRunPhase =
   | 'cancelling'
 
 export type ConversationCommand =
-  | { type: 'send'; commandId: string; text: string }
+  | {
+      type: 'send'
+      commandId: string
+      text: string
+      origin?: 'text' | 'voice'
+      snapshotToken?: string
+    }
   | { type: 'cancel'; commandId: string }
   | { type: 'switchSession'; commandId: string; sessionId: string }
   | { type: 'newSession'; commandId: string; workspacePath?: string | null }
   | { type: 'importLegacy'; commandId: string; sessionId: string }
   | { type: 'deleteSession'; commandId: string; sessionId: string }
   | {
-      type: 'authorizeWebpage' | 'authorizeTool'
+      type: 'authorizeWebpage'
       commandId: string
       requestId: string
       allowed: boolean
+    }
+  | {
+      type: 'authorizeTool'
+      commandId: string
+      requestId: string
+      allowed: boolean
+      trustSession?: boolean
     }
 
 export interface PublicFailure {
@@ -39,6 +93,7 @@ export interface PublicFailure {
     | 'GENERATION_FAILED'
     | 'SESSION_NOT_FOUND'
     | 'WEBPAGE_DENIED'
+    | 'VISION_NOT_SUPPORTED'
     | 'STORAGE_FAILED'
   message: string
 }
@@ -71,6 +126,8 @@ export interface ConversationSnapshot {
   workspacePath?: string | null
   legacy?: boolean
   model?: string
+  trustedScopes?: TrustScope[]
+  sessionChanges?: SessionFileChange[]
 }
 
 export interface ToolAuthorizationPrompt {
@@ -80,6 +137,11 @@ export interface ToolAuthorizationPrompt {
   command: string
   cwd: string
   expiresAt: number
+  tier?: ApprovalTier
+  trustScope?: TrustScope
+  origin?: 'text' | 'voice' | 'proactive'
+  toolName?: string
+  path?: string
 }
 
 export interface ConversationUpdate {
