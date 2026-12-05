@@ -11,9 +11,19 @@ interface DragState {
 
 const dragStates = new Map<number, DragState>()
 
+export interface MascotIpcOptions {
+  onOpenQuickBar?: () => void
+}
+
 export function registerMascotIpc(
   getMascotWindow: () => BrowserWindow | null,
+  optionsOrCallback?: (() => void) | MascotIpcOptions,
 ): void {
+  const onOpenQuickBar =
+    typeof optionsOrCallback === 'function'
+      ? optionsOrCallback
+      : optionsOrCallback?.onOpenQuickBar
+
   const trustedWindow = (event: IpcMainEvent): BrowserWindow | null => {
     const mascot = getMascotWindow()
     if (
@@ -25,6 +35,11 @@ export function registerMascotIpc(
     }
     return mascot
   }
+
+  ipcMain.on(IPC_CHANNELS.MASCOT_OPEN_QUICKBAR, (event) => {
+    if (!trustedWindow(event)) return
+    onOpenQuickBar?.()
+  })
 
   ipcMain.on(
     IPC_CHANNELS.MASCOT_DRAG,
