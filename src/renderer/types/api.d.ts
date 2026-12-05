@@ -7,6 +7,11 @@ import type {
   AgentSessionSummary,
   ConversationSnapshot,
   ConversationUpdate,
+  DesktopSnapshotPreview,
+  MascotStatusBubble,
+  SessionFileChange,
+  SpeechAudioPacket,
+  SpeechSttState,
 } from '../../shared/conversation'
 
 declare global {
@@ -14,7 +19,10 @@ declare global {
     /** 缩放拖拽中——Live2DAvatar 感知此标志跳过 renderer.resize() 避免频闪 */
     __mascotResizing?: boolean
     api: {
-      send: (text: string) => Promise<ConversationCommandResult>
+      send: (
+        text: string,
+        options?: { origin?: 'text' | 'voice'; snapshotToken?: string },
+      ) => Promise<ConversationCommandResult>
       cancel: () => Promise<ConversationCommandResult>
       switchSession: (
         sessionId: string,
@@ -23,7 +31,11 @@ declare global {
       chooseWorkspace: () => Promise<string | null>
       getModels: () => Promise<Array<{ provider: string; id: string; name: string }>>
       importLegacy: (sessionId: string) => Promise<ConversationCommandResult>
-      authorizeTool: (requestId: string, allowed: boolean) => Promise<ConversationCommandResult>
+      authorizeTool: (
+        requestId: string,
+        allowed: boolean,
+        trustSession?: boolean,
+      ) => Promise<ConversationCommandResult>
       deleteSession: (
         sessionId: string,
       ) => Promise<ConversationCommandResult>
@@ -35,6 +47,12 @@ declare global {
       onConversationUpdate: (
         cb: (update: ConversationUpdate) => void,
       ) => () => void
+      captureDesktopSnapshot: (
+        mode?: 'screen' | 'clipboard',
+      ) => Promise<DesktopSnapshotPreview | null>
+      clearDesktopSnapshot: (token?: string) => Promise<void>
+      listSessionChanges: () => Promise<SessionFileChange[]>
+      revertSessionChange: (changeId: string) => Promise<SessionFileChange>
       getSettings: () => Promise<SettingsView>
       setSettings: (s: SettingsUpdate) => Promise<SettingsView>
       testConnection: (s: Record<string, unknown>, service: string) => Promise<{ ok: boolean; message: string }>
@@ -77,6 +95,24 @@ declare global {
       mascotDrag: (payload: { action: string; screenX: number; screenY: number }) => void
       mascotResize: (size: { width: number; height: number; corner?: 'nw' | 'ne' | 'sw' | 'se' }) => void
       mascotInteractive: (interactive: boolean) => void
+      openQuickBar: () => void
+      onMouthLevel: (cb: (level: number) => void) => () => void
+      onStatusBubble: (cb: (bubble: MascotStatusBubble | null) => void) => () => void
+      toggleQuickBar: () => void
+      hideQuickBar: () => void
+      openMainFromQuickBar: () => void
+      onSpeechAudioPlay: (cb: (packet: SpeechAudioPacket) => void) => () => void
+      onSpeechAudioReset: (cb: (payload?: { runId?: string | null }) => void) => () => void
+      reportSpeechPlayback: (state: { playing: boolean; runId?: string | null }) => void
+      reportMouthLevel: (level: number) => void
+      transcribeSpeech: (
+        audio: Uint8Array,
+        mimeType: string,
+        language?: string,
+      ) => Promise<{ ok: boolean; text?: string; error?: string }>
+      onSpeechSttStart: (cb: () => void) => () => void
+      onSpeechSttStop: (cb: () => void) => () => void
+      reportSpeechSttState: (state: SpeechSttState) => void
     }
   }
 }

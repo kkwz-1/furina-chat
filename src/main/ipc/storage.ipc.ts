@@ -13,6 +13,14 @@ import {
 } from '../storage/settings'
 import { getConversationRuntime } from './chat.ipc'
 import { completeText, selectedModel } from '../agent/models'
+import {
+  HttpSpeechError,
+  SpeechConfigError,
+  resolveHttpSttConfig,
+  resolveHttpTtsConfig,
+  synthesizeHttpSpeech,
+  transcribeHttpSpeech,
+} from '../ai/http-speech'
 import { resolveEmbeddingConfig } from '../memory/embedding'
 import { isTrustedMainFrameSender } from './trust'
 
@@ -59,6 +67,8 @@ export function registerStorageIpc(
         embeddingApiKey:
           nonEmptyString(supplied.embeddingApiKey) ||
           saved.embeddingApiKey,
+        ttsApiKey: nonEmptyString(supplied.ttsApiKey) || saved.ttsApiKey,
+        sttApiKey: nonEmptyString(supplied.sttApiKey) || saved.sttApiKey,
       }
 
       try {
@@ -129,6 +139,56 @@ export function registerStorageIpc(
           await client.embeddings.create({
             model: settings.embeddingModel || 'text-embedding-3-small',
             input: '测试',
+          })
+          return {
+            ok: true,
+            message: `连接成功 (${Date.now() - start}ms)`,
+          }
+        }
+
+        if (service === 'tts') {
+          const config = resolveHttpTtsConfig(settings, { ignoreDisabled: true })
+          if (!config) {
+            const hasKey = Boolean(
+              nonEmptyString(settings.ttsApiKey) ||
+                (settings.provider === 'openai' && nonEmptyString(settings.openaiApiKey)) ||
+                (settings.provider === 'custom' && nonEmptyString(settings.apiKey)),
+            )
+            return {
+              ok: false,
+              message: hasKey ? '尚未配置有效的 TTS API 地址' : '尚未配置 TTS API Key',
+            }
+          }
+
+          const start = Date.now()
+          await synthesizeHttpSpeech({ text: '你好', config, timeoutMs: 10_000 })
+          return {
+            ok: true,
+            message: `连接成功 (${Date.now() - start}ms)`,
+          }
+        }
+
+        if (service === 'stt') {
+          const config = resolveHttpSttConfig(settings, { ignoreDisabled: true })
+          if (!config) {
+            const hasKey = Boolean(
+              nonEmptyString(settings.sttApiKey) ||
+                (settings.provider === 'openai' && nonEmptyString(settings.openaiApiKey)) ||
+                (settings.provider === 'custom' && nonEmptyString(settings.apiKey)),
+            )
+            return {
+              ok: false,
+              message: hasKey ? '尚未配置有效的 STT API 地址' : '尚未配置 STT API Key',
+            }
+          }
+
+          const start = Date.now()
+          await transcribeHttpSpeech({
+            audio: createSilentWavBuffer(100),
+            mimeType: 'audio/wav',
+            filename: 'test.wav',
+            config,
+            timeoutMs: 10_000,
           })
           return {
             ok: true,
@@ -207,7 +267,8 @@ function assertTrustedMainRenderer(
     const isDevelopmentMain =
       (parsed.protocol === 'http:' ||
         parsed.protocol === 'https:') &&
-      !parsed.pathname.toLowerCase().endsWith('/mascot.html')
+      !parsed.pathname.toLowerCase().endsWith('/mascot.html') &&
+      !parsed.pathname.toLowerCase().endsWith('/quickbar.html')
     if (isMainFile || isDevelopmentMain) return
   } catch {
     // Fall through to the fixed public error below.
@@ -228,6 +289,13 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
     'embeddingModel',
     'embeddingApiKey',
     'embeddingBaseURL',
+    'ttsBaseURL',
+    'ttsModel',
+    'ttsVoice',
+    'ttsApiKey',
+    'sttBaseURL',
+    'sttModel',
+    'sttApiKey',
   ] as const
   const booleanKeys = [
     'focusMode', 'clearOpenaiApiKey', 'clearAnthropicApiKey', 'clearGeminiApiKey',
@@ -236,6 +304,11 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
     'clearApiKey',
     'clearTavilyApiKey',
     'clearEmbeddingApiKey',
+    'customSupportsVision',
+    'ttsEnabled',
+    'sttEnabled',
+    'clearTtsApiKey',
+    'clearSttApiKey',
   ] as const
 
   for (const key of stringKeys) {
@@ -262,6 +335,19 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
     output.vectorWeight = value
   }
 
+  if (Object.prototype.hasOwnProperty.call(input, 'customContextWindow')) {
+    const value = input.customContextWindow
+    if (
+      typeof value !== 'number' ||
+      !Number.isInteger(value) ||
+      value < 4_096 ||
+      value > 2_000_000
+    ) {
+      throw new Error('INVALID_SETTINGS')
+    }
+    output.customContextWindow = value
+  }
+
   if (Object.prototype.hasOwnProperty.call(input, 'provider')) {
     if (!['custom', 'openai', 'anthropic', 'google'].includes(String(input.provider))) throw new Error('INVALID_SETTINGS')
     output.provider = input.provider
@@ -286,11 +372,13 @@ function parseConnectionSettings(
 
 function parseService(
   service: unknown,
-): 'chat' | 'tavily' | 'embedding' {
+): 'chat' | 'tavily' | 'embedding' | 'tts' | 'stt' {
   if (
     service === 'chat' ||
     service === 'tavily' ||
-    service === 'embedding'
+    service === 'embedding' ||
+    service === 'tts' ||
+    service === 'stt'
   ) {
     return service
   }
@@ -306,6 +394,20 @@ function nonEmptyString(value: unknown): string {
 function connectionFailure(
   error: unknown,
 ): { ok: false; message: string } {
+  if (error instanceof SpeechConfigError) {
+    return { ok: false, message: '尚未配置有效的语音服务地址' }
+  }
+  if (error instanceof HttpSpeechError) {
+    if (error.code === 'INVALID_KEY') {
+      return { ok: false, message: 'Key 无效' }
+    }
+    if (error.code === 'TIMEOUT') {
+      return { ok: false, message: '连接超时，请检查服务地址与网络' }
+    }
+    if (error.status === 404) {
+      return { ok: false, message: '模型不存在或服务地址错误' }
+    }
+  }
   const candidate = error as {
     status?: unknown
     name?: unknown
@@ -344,6 +446,38 @@ function connectionFailure(
   return {
     ok: false,
     message: '连接失败，请检查配置与服务状态',
+  }
+}
+
+function createSilentWavBuffer(durationMs: number): Uint8Array {
+  const sampleRate = 16_000
+  const channels = 1
+  const bitsPerSample = 16
+  const sampleCount = Math.max(1, Math.round((sampleRate * durationMs) / 1000))
+  const dataBytes = sampleCount * channels * (bitsPerSample / 8)
+  const buffer = new ArrayBuffer(44 + dataBytes)
+  const view = new DataView(buffer)
+
+  writeAscii(view, 0, 'RIFF')
+  view.setUint32(4, 36 + dataBytes, true)
+  writeAscii(view, 8, 'WAVE')
+  writeAscii(view, 12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, channels, true)
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * channels * (bitsPerSample / 8), true)
+  view.setUint16(32, channels * (bitsPerSample / 8), true)
+  view.setUint16(34, bitsPerSample, true)
+  writeAscii(view, 36, 'data')
+  view.setUint32(40, dataBytes, true)
+
+  return new Uint8Array(buffer)
+}
+
+function writeAscii(view: DataView, offset: number, text: string): void {
+  for (let i = 0; i < text.length; i += 1) {
+    view.setUint8(offset + i, text.charCodeAt(i))
   }
 }
 

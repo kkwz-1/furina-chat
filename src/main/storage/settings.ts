@@ -39,6 +39,15 @@ const NON_SENSITIVE_KEYS = [
   'vectorWeight',
   'theme',
   'memoryEnabled',
+  'customSupportsVision',
+  'customContextWindow',
+  'ttsEnabled',
+  'ttsBaseURL',
+  'ttsModel',
+  'ttsVoice',
+  'sttEnabled',
+  'sttBaseURL',
+  'sttModel',
 ] as const satisfies ReadonlyArray<keyof NonSensitiveSettings>
 
 interface SettingsState {
@@ -100,10 +109,7 @@ export class SettingsStore {
       }
     }
 
-    const resolvedWithSecrets: ResolvedAppSettings = {
-      ...nextResolved,
-      ...nextSecrets,
-    }
+    const resolvedWithSecrets = withResolvedSecrets(nextResolved, nextSecrets)
 
     try {
       writeSettingsDocument(
@@ -136,10 +142,10 @@ export class SettingsStore {
     if (!fs.existsSync(this.settingsPath)) {
       const secretsResult = this.tryLoadSecrets()
       this.cached = {
-        resolved: {
-          ...DEFAULT_RESOLVED_SETTINGS,
-          ...secretsResult.secrets,
-        },
+        resolved: withResolvedSecrets(
+          DEFAULT_RESOLVED_SETTINGS,
+          secretsResult.secrets,
+        ),
         securityError: secretsResult.securityError,
         blockWrites: Boolean(secretsResult.securityError),
       }
@@ -187,10 +193,7 @@ export class SettingsStore {
       && hasMissingPersistedSecret(raw, secretLoad.secrets)
     ) {
       this.cached = {
-        resolved: {
-          ...nonSensitive,
-          ...secretLoad.secrets,
-        },
+        resolved: withResolvedSecrets(nonSensitive, secretLoad.secrets),
         securityError: {
           code: 'SECRET_DECRYPT_FAILED',
           message:
@@ -205,10 +208,7 @@ export class SettingsStore {
     if (needsSanitization) {
       if (secretLoad.securityError) {
         this.cached = {
-          resolved: {
-            ...nonSensitive,
-            ...mergedSecrets,
-          },
+          resolved: withResolvedSecrets(nonSensitive, mergedSecrets),
           securityError: secretLoad.securityError,
           blockWrites: true,
         }
@@ -221,10 +221,7 @@ export class SettingsStore {
           this.secretStore.save(mergedSecrets)
         } catch (error) {
           this.cached = {
-            resolved: {
-              ...nonSensitive,
-              ...mergedSecrets,
-            },
+            resolved: withResolvedSecrets(nonSensitive, mergedSecrets),
             securityError: securityErrorForMigration(error),
             blockWrites: true,
           }
@@ -235,17 +232,11 @@ export class SettingsStore {
       try {
         writeSettingsDocument(
           this.settingsPath,
-          createDocument({
-            ...nonSensitive,
-            ...mergedSecrets,
-          }),
+          createDocument(withResolvedSecrets(nonSensitive, mergedSecrets)),
         )
       } catch {
         this.cached = {
-          resolved: {
-            ...nonSensitive,
-            ...mergedSecrets,
-          },
+          resolved: withResolvedSecrets(nonSensitive, mergedSecrets),
           securityError: {
             code: 'SECRET_MIGRATION_FAILED',
             message:
@@ -258,10 +249,7 @@ export class SettingsStore {
     }
 
     this.cached = {
-      resolved: {
-        ...nonSensitive,
-        ...mergedSecrets,
-      },
+      resolved: withResolvedSecrets(nonSensitive, mergedSecrets),
       securityError: secretLoad.securityError,
       keyStatusOverride: secretLoad.securityError
         ? persistedKeyStatus(raw)
@@ -376,6 +364,14 @@ function isValidSettingValue(
       value <= 1
     )
   }
+  if (key === 'customContextWindow') {
+    return (
+      typeof value === 'number' &&
+      Number.isInteger(value) &&
+      value >= 4_096 &&
+      value <= 2_000_000
+    )
+  }
 
   const defaultValue = DEFAULT_RESOLVED_SETTINGS[key]
   return typeof value === typeof defaultValue
@@ -401,6 +397,12 @@ function applySecretUpdate(
           update.embeddingApiKey,
           current.embeddingApiKey,
         ),
+    ttsApiKey: update.clearTtsApiKey
+      ? ''
+      : replacementOrCurrent(update.ttsApiKey, current.ttsApiKey ?? ''),
+    sttApiKey: update.clearSttApiKey
+      ? ''
+      : replacementOrCurrent(update.sttApiKey, current.sttApiKey ?? ''),
   }
 }
 
@@ -424,6 +426,8 @@ function extractLegacySecrets(raw: Record<string, unknown>): StoredSecrets {
       typeof raw.tavilyApiKey === 'string' ? raw.tavilyApiKey : '',
     embeddingApiKey:
       typeof raw.embeddingApiKey === 'string' ? raw.embeddingApiKey : '',
+    ttsApiKey: typeof raw.ttsApiKey === 'string' ? raw.ttsApiKey : '',
+    sttApiKey: typeof raw.sttApiKey === 'string' ? raw.sttApiKey : '',
   }
 }
 
@@ -435,6 +439,8 @@ function extractSecrets(settings: ResolvedAppSettings): StoredSecrets {
     apiKey: settings.apiKey,
     tavilyApiKey: settings.tavilyApiKey,
     embeddingApiKey: settings.embeddingApiKey,
+    ttsApiKey: settings.ttsApiKey,
+    sttApiKey: settings.sttApiKey,
   }
 }
 
@@ -451,12 +457,16 @@ function mergeLegacySecrets(
     tavilyApiKey: legacy.tavilyApiKey || encrypted.tavilyApiKey,
     embeddingApiKey:
       legacy.embeddingApiKey || encrypted.embeddingApiKey,
+    ttsApiKey: legacy.ttsApiKey || encrypted.ttsApiKey || '',
+    sttApiKey: legacy.sttApiKey || encrypted.sttApiKey || '',
   }
 }
 
 function containsSecretFields(raw: Record<string, unknown>): boolean {
   return (
-    ['openaiApiKey', 'anthropicApiKey', 'geminiApiKey'].some((key) => Object.prototype.hasOwnProperty.call(raw, key)) ||
+    ['openaiApiKey', 'anthropicApiKey', 'geminiApiKey', 'ttsApiKey', 'sttApiKey'].some(
+      (key) => Object.prototype.hasOwnProperty.call(raw, key),
+    ) ||
     Object.prototype.hasOwnProperty.call(raw, 'apiKey') ||
     Object.prototype.hasOwnProperty.call(raw, 'tavilyApiKey') ||
     Object.prototype.hasOwnProperty.call(raw, 'embeddingApiKey')
@@ -468,18 +478,22 @@ function hasAnySecret(secrets: StoredSecrets): boolean {
     secrets.openaiApiKey || secrets.anthropicApiKey || secrets.geminiApiKey ||
     secrets.apiKey ||
       secrets.tavilyApiKey ||
-      secrets.embeddingApiKey,
+      secrets.embeddingApiKey ||
+      secrets.ttsApiKey ||
+      secrets.sttApiKey,
   )
 }
 
 function sameSecrets(left: StoredSecrets, right: StoredSecrets): boolean {
   return (
-    left.openaiApiKey === right.openaiApiKey &&
-    left.anthropicApiKey === right.anthropicApiKey &&
-    left.geminiApiKey === right.geminiApiKey &&
+    (left.openaiApiKey ?? '') === (right.openaiApiKey ?? '') &&
+    (left.anthropicApiKey ?? '') === (right.anthropicApiKey ?? '') &&
+    (left.geminiApiKey ?? '') === (right.geminiApiKey ?? '') &&
     left.apiKey === right.apiKey &&
     left.tavilyApiKey === right.tavilyApiKey &&
-    left.embeddingApiKey === right.embeddingApiKey
+    left.embeddingApiKey === right.embeddingApiKey &&
+    (left.ttsApiKey ?? '') === (right.ttsApiKey ?? '') &&
+    (left.sttApiKey ?? '') === (right.sttApiKey ?? '')
   )
 }
 
@@ -518,6 +532,8 @@ function persistedKeyStatus(
     hasApiKey: raw.hasApiKey === true,
     hasTavilyApiKey: raw.hasTavilyApiKey === true,
     hasEmbeddingApiKey: raw.hasEmbeddingApiKey === true,
+    hasTtsApiKey: raw.hasTtsApiKey === true,
+    hasSttApiKey: raw.hasSttApiKey === true,
   }
 }
 
@@ -540,6 +556,8 @@ function hasMissingPersistedSecret(
       persisted.hasEmbeddingApiKey
       && secrets.embeddingApiKey.length === 0
     )
+    || (persisted.hasTtsApiKey && !secrets.ttsApiKey)
+    || (persisted.hasSttApiKey && !secrets.sttApiKey)
   )
 }
 
@@ -551,6 +569,8 @@ function keyStatus(settings: ResolvedAppSettings): SettingsKeyStatus {
     hasApiKey: settings.apiKey.length > 0,
     hasTavilyApiKey: settings.tavilyApiKey.length > 0,
     hasEmbeddingApiKey: settings.embeddingApiKey.length > 0,
+    hasTtsApiKey: Boolean(settings.ttsApiKey),
+    hasSttApiKey: Boolean(settings.sttApiKey),
   }
 }
 
@@ -638,6 +658,18 @@ function securityErrorForSave(error: unknown): SettingsSecurityError {
   return {
     code: 'SECRET_MIGRATION_FAILED',
     message: '密钥加密失败，本次设置未保存。',
+  }
+}
+
+function withResolvedSecrets(
+  nonSensitive: NonSensitiveSettings,
+  secrets: StoredSecrets,
+): ResolvedAppSettings {
+  return {
+    ...nonSensitive,
+    ...secrets,
+    ttsApiKey: secrets.ttsApiKey ?? '',
+    sttApiKey: secrets.sttApiKey ?? '',
   }
 }
 
