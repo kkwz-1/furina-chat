@@ -3,6 +3,11 @@ import type {
   SettingsView,
 } from '../../shared/settings'
 import type {
+  LocalSkillSummary,
+  McpServerConfig,
+  McpServerStatus,
+} from '../../shared/types'
+import type {
   ConversationCommandResult,
   AgentSessionSummary,
   ConversationSnapshot,
@@ -55,6 +60,8 @@ declare global {
       revertSessionChange: (changeId: string) => Promise<SessionFileChange>
       getSettings: () => Promise<SettingsView>
       setSettings: (s: SettingsUpdate) => Promise<SettingsView>
+      listLocalSkills: () => Promise<LocalSkillSummary[]>
+      testMcpServer: (config: McpServerConfig) => Promise<McpServerStatus>
       testConnection: (s: Record<string, unknown>, service: string) => Promise<{ ok: boolean; message: string }>
       getHistoryList: () => Promise<AgentSessionSummary[]>
       onToken: (cb: (payload: unknown) => void) => () => void

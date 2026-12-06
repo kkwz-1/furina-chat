@@ -1,11 +1,14 @@
 import {
+  app,
   ipcMain,
   type BrowserWindow,
   type IpcMainInvokeEvent,
 } from 'electron'
+import { join } from 'node:path'
 import OpenAI from 'openai'
+import { APP_DATA_DIR } from '../../shared/constants'
 import type { SettingsUpdate } from '../../shared/settings'
-import { IPC_CHANNELS } from '../../shared/types'
+import { IPC_CHANNELS, type McpServerConfig } from '../../shared/types'
 import {
   loadResolvedSettings,
   loadSettingsView,
@@ -22,9 +25,16 @@ import {
   transcribeHttpSpeech,
 } from '../ai/http-speech'
 import { resolveEmbeddingConfig } from '../memory/embedding'
+import {
+  testMcpServerConnection,
+  validateMcpServerConfig,
+} from '../agent/mcp-client'
+import { isValidSkillId, listLocalSkills } from '../agent/skills'
 import { isTrustedMainFrameSender } from './trust'
 
 const MAX_SETTING_STRING_LENGTH = 32_768
+const MAX_ENABLED_SKILL_IDS = 64
+const MAX_MCP_SERVERS = 16
 
 type MainWindowSource =
   | BrowserWindow
@@ -232,6 +242,26 @@ export function registerStorageIpc(
     assertTrustedMainRenderer(event, mainWindowSource)
     return import('../memory/store').then(module => { module.clearAllFacts(); return true })
   })
+
+  ipcMain.handle(IPC_CHANNELS.SKILLS_LIST, (event) => {
+    assertTrustedMainRenderer(event, mainWindowSource)
+    return listLocalSkills(join(app.getPath('userData'), APP_DATA_DIR, 'skills'))
+  })
+
+  ipcMain.handle(IPC_CHANNELS.MCP_TEST_SERVER, async (event, input: unknown) => {
+    assertTrustedMainRenderer(event, mainWindowSource)
+    const validated = validateMcpServerConfig(input)
+    if (!validated) {
+      return {
+        id: isRecord(input) && typeof input.id === 'string' ? input.id : '',
+        name: isRecord(input) && typeof input.name === 'string' ? input.name : '',
+        ok: false,
+        toolCount: 0,
+        error: 'MCP 服务配置无效。',
+      }
+    }
+    return testMcpServerConnection(validated)
+  })
 }
 
 function assertTrustedMainRenderer(
@@ -309,6 +339,7 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
     'sttEnabled',
     'clearTtsApiKey',
     'clearSttApiKey',
+    'workspaceContextEnabled',
   ] as const
 
   for (const key of stringKeys) {
@@ -357,6 +388,47 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
       throw new Error('INVALID_SETTINGS')
     }
     output.theme = input.theme
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, 'enabledSkillIds')) {
+    const rawIds = input.enabledSkillIds
+    if (!Array.isArray(rawIds) || rawIds.length > MAX_ENABLED_SKILL_IDS) {
+      throw new Error('INVALID_SETTINGS')
+    }
+    const seen = new Set<string>()
+    const validIds: string[] = []
+    for (const id of rawIds) {
+      if (typeof id !== 'string' || !isValidSkillId(id)) {
+        throw new Error('INVALID_SETTINGS')
+      }
+      if (!seen.has(id)) {
+        seen.add(id)
+        validIds.push(id)
+      }
+    }
+    output.enabledSkillIds = validIds
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, 'mcpServers')) {
+    const rawServers = input.mcpServers
+    if (!Array.isArray(rawServers) || rawServers.length > MAX_MCP_SERVERS) {
+      throw new Error('INVALID_SETTINGS')
+    }
+    const validatedServers: McpServerConfig[] = []
+    const seenServerIds = new Set<string>()
+    for (const entry of rawServers) {
+      const validated = validateMcpServerConfig(entry)
+      if (!validated) {
+        throw new Error('INVALID_SETTINGS')
+      }
+      const normalizedId = validated.id.toLowerCase()
+      if (seenServerIds.has(normalizedId)) {
+        throw new Error('INVALID_SETTINGS')
+      }
+      seenServerIds.add(normalizedId)
+      validatedServers.push(validated)
+    }
+    output.mcpServers = validatedServers
   }
 
   return output as SettingsUpdate

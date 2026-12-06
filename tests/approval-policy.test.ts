@@ -241,4 +241,16 @@ void test('classifyToolApproval enforces ADR 0005 voice downgrade and per-call o
   assert.equal(unknownDecision.tier, 'per_call')
   assert.equal(unknownDecision.decision, 'ask')
   assert.equal(unknownDecision.trustScope, undefined)
+
+  for (const origin of ['text', 'voice', 'proactive'] as const) {
+    const mcpDecision = classifyToolApproval({
+      toolName: 'mcp__filesystem__read_file',
+      args: { path: 'README.md' },
+      origin,
+      trustedScopes: fullTrust,
+    })
+    assert.equal(mcpDecision.tier, 'per_call')
+    assert.equal(mcpDecision.decision, 'ask')
+    assert.equal(mcpDecision.trustScope, undefined)
+  }
 })

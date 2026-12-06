@@ -12,7 +12,9 @@ import {
   type SettingsUpdate,
   type SettingsView,
 } from '../../shared/settings'
-import type { AppSettings } from '../../shared/types'
+import type { AppSettings, McpServerConfig } from '../../shared/types'
+import { validateMcpServerConfig } from '../agent/mcp-client'
+import { isValidSkillId } from '../agent/skills'
 import {
   EMPTY_SECRETS,
   SecretStore,
@@ -22,6 +24,8 @@ import {
 } from './secret-store'
 
 const MAX_SETTINGS_FILE_BYTES = 1024 * 1024
+const MAX_ENABLED_SKILL_IDS = 64
+const MAX_MCP_SERVERS = 16
 const { app, safeStorage } = electron
 
 const NON_SENSITIVE_KEYS = [
@@ -48,6 +52,9 @@ const NON_SENSITIVE_KEYS = [
   'sttEnabled',
   'sttBaseURL',
   'sttModel',
+  'workspaceContextEnabled',
+  'enabledSkillIds',
+  'mcpServers',
 ] as const satisfies ReadonlyArray<keyof NonSensitiveSettings>
 
 interface SettingsState {
@@ -74,7 +81,12 @@ export class SettingsStore {
   }
 
   loadResolvedSettings(): ResolvedAppSettings {
-    return { ...this.loadState().resolved }
+    const resolved = this.loadState().resolved
+    return {
+      ...resolved,
+      enabledSkillIds: [...resolved.enabledSkillIds],
+      mcpServers: cloneMcpServers(resolved.mcpServers),
+    }
   }
 
   loadView(): SettingsView {
@@ -168,6 +180,8 @@ export class SettingsStore {
       this.cached = {
         resolved: {
           ...DEFAULT_RESOLVED_SETTINGS,
+          enabledSkillIds: [...DEFAULT_RESOLVED_SETTINGS.enabledSkillIds],
+          mcpServers: cloneMcpServers(DEFAULT_RESOLVED_SETTINGS.mcpServers),
           memoryEnabled: true,
         },
         securityError: {
@@ -321,14 +335,16 @@ function normalizeNonSensitiveSettings(
 ): NonSensitiveSettings {
   const result = {
     ...DEFAULT_RESOLVED_SETTINGS,
+    enabledSkillIds: [...DEFAULT_RESOLVED_SETTINGS.enabledSkillIds],
+    mcpServers: cloneMcpServers(DEFAULT_RESOLVED_SETTINGS.mcpServers),
     memoryEnabled: existingInstallation,
   } as NonSensitiveSettings
 
   for (const key of NON_SENSITIVE_KEYS) {
     if (!Object.prototype.hasOwnProperty.call(raw, key)) continue
-    const value = raw[key]
-    if (isValidSettingValue(key, value)) {
-      ;(result as Record<string, unknown>)[key] = value
+    const normalized = normalizeSettingValue(key, raw[key])
+    if (normalized.valid) {
+      ;(result as Record<string, unknown>)[key] = normalized.value
     }
   }
   return result
@@ -338,16 +354,77 @@ function applyNonSensitiveUpdate(
   current: ResolvedAppSettings,
   update: SettingsUpdate,
 ): NonSensitiveSettings {
-  const result = { ...current } as NonSensitiveSettings
+  const result = {
+    ...current,
+    enabledSkillIds: [...current.enabledSkillIds],
+    mcpServers: cloneMcpServers(current.mcpServers),
+  } as NonSensitiveSettings
   const raw = update as Record<string, unknown>
   for (const key of NON_SENSITIVE_KEYS) {
     if (!Object.prototype.hasOwnProperty.call(raw, key)) continue
-    const value = raw[key]
-    if (isValidSettingValue(key, value)) {
-      ;(result as Record<string, unknown>)[key] = value
+    const normalized = normalizeSettingValue(key, raw[key])
+    if (normalized.valid) {
+      ;(result as Record<string, unknown>)[key] = normalized.value
     }
   }
   return result
+}
+
+function normalizeSettingValue(
+  key: (typeof NON_SENSITIVE_KEYS)[number],
+  value: unknown,
+): { valid: true; value: unknown } | { valid: false } {
+  if (key === 'enabledSkillIds') {
+    const normalized = normalizeEnabledSkillIds(value)
+    return normalized ? { valid: true, value: normalized } : { valid: false }
+  }
+  if (key === 'mcpServers') {
+    const normalized = normalizeMcpServers(value)
+    return normalized ? { valid: true, value: normalized } : { valid: false }
+  }
+  if (!isValidSettingValue(key, value)) return { valid: false }
+  return { valid: true, value }
+}
+
+function normalizeEnabledSkillIds(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > MAX_ENABLED_SKILL_IDS) return null
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || !isValidSkillId(item)) return null
+    if (seen.has(item)) continue
+    seen.add(item)
+    result.push(item)
+  }
+  return result
+}
+
+function normalizeMcpServers(value: unknown): McpServerConfig[] | null {
+  if (!Array.isArray(value) || value.length > MAX_MCP_SERVERS) return null
+  const result: McpServerConfig[] = []
+  const seenIds = new Set<string>()
+  for (const item of value) {
+    const validated = validateMcpServerConfig(item)
+    if (!validated) return null
+    const normalizedId = validated.id.toLowerCase()
+    if (seenIds.has(normalizedId)) return null
+    seenIds.add(normalizedId)
+    result.push({
+      id: validated.id,
+      name: validated.name,
+      command: validated.command,
+      args: [...validated.args],
+      enabled: validated.enabled,
+    })
+  }
+  return result
+}
+
+function cloneMcpServers(servers: readonly McpServerConfig[]): McpServerConfig[] {
+  return servers.map((server) => ({
+    ...server,
+    args: [...server.args],
+  }))
 }
 
 function isValidSettingValue(
@@ -502,7 +579,13 @@ function createDocument(
 ): SettingsDocumentV3 {
   const nonSensitive = {} as NonSensitiveSettings
   for (const key of NON_SENSITIVE_KEYS) {
-    ;(nonSensitive as Record<string, unknown>)[key] = resolved[key]
+    if (key === 'enabledSkillIds') {
+      nonSensitive.enabledSkillIds = [...resolved.enabledSkillIds]
+    } else if (key === 'mcpServers') {
+      nonSensitive.mcpServers = cloneMcpServers(resolved.mcpServers)
+    } else {
+      ;(nonSensitive as Record<string, unknown>)[key] = resolved[key]
+    }
   }
   return {
     schemaVersion: 3,

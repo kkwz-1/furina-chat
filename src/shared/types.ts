@@ -35,6 +35,29 @@ export type Expression =
 // ===== AI 状态 =====
 export type AIStatus = 'idle' | 'sending' | 'streaming' | 'tool_calling' | 'error'
 
+export interface McpServerConfig {
+  id: string
+  name: string
+  command: string
+  args: string[]
+  enabled: boolean
+}
+
+export interface McpServerStatus {
+  id: string
+  name: string
+  ok: boolean
+  toolCount: number
+  error?: string
+}
+
+export interface LocalSkillSummary {
+  id: string
+  name: string
+  description: string
+  path: string
+}
+
 // ===== 设置 =====
 export interface AppSettings {
   provider: 'custom' | 'openai' | 'anthropic' | 'google'
@@ -72,6 +95,10 @@ export interface AppSettings {
   sttBaseURL: string
   sttModel: string
   sttApiKey: string
+  // 扩展与工作区上下文
+  workspaceContextEnabled: boolean
+  enabledSkillIds: string[]
+  mcpServers: McpServerConfig[]
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -105,6 +132,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sttBaseURL: '',
   sttModel: 'whisper-1',
   sttApiKey: '',
+  workspaceContextEnabled: true,
+  enabledSkillIds: [],
+  mcpServers: [],
 }
 
 // ===== IPC 频道 =====
@@ -166,4 +196,8 @@ export const IPC_CHANNELS = {
   SPEECH_STT_START: 'speech:stt-start',
   SPEECH_STT_STOP: 'speech:stt-stop',
   SPEECH_STT_STATE: 'speech:stt-state',
+
+  // 扩展与本地技能 / MCP
+  SKILLS_LIST: 'skills:list',
+  MCP_TEST_SERVER: 'mcp:test-server',
 } as const

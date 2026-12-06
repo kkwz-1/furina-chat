@@ -142,6 +142,7 @@ export interface ToolAuthorizationPrompt {
   origin?: 'text' | 'voice' | 'proactive'
   toolName?: string
   path?: string
+  argsSummary?: string
 }
 
 export interface ConversationUpdate {
