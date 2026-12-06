@@ -13,6 +13,11 @@ import type {
   SettingsUpdate,
   SettingsView,
 } from '../shared/settings'
+import type {
+  LocalSkillSummary,
+  McpServerConfig,
+  McpServerStatus,
+} from '../shared/types'
 
 // Sandboxed Electron preloads cannot require a Rollup-generated sibling
 // chunk. Keep this security boundary self-contained instead of importing the
@@ -49,6 +54,8 @@ const IPC_CHANNELS = {
   SPEECH_STT_START: 'speech:stt-start',
   SPEECH_STT_STOP: 'speech:stt-stop',
   SPEECH_STT_STATE: 'speech:stt-state',
+  SKILLS_LIST: 'skills:list',
+  MCP_TEST_SERVER: 'mcp:test-server',
 } as const
 
 let commandSequence = 0
@@ -142,6 +149,10 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_GET),
   setSettings: (settings: SettingsUpdate): Promise<SettingsView> =>
     ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_SET, settings),
+  listLocalSkills: (): Promise<LocalSkillSummary[]> =>
+    ipcRenderer.invoke(IPC_CHANNELS.SKILLS_LIST),
+  testMcpServer: (config: McpServerConfig): Promise<McpServerStatus> =>
+    ipcRenderer.invoke(IPC_CHANNELS.MCP_TEST_SERVER, config),
   testConnection: (
     settings: Record<string, unknown>,
     service: string,

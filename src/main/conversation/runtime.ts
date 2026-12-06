@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { AgentSession, AgentSessionEvent, SessionManager } from '@earendil-works/pi-coding-agent'
+import type { AgentSession, AgentSessionEvent, SessionManager, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { Message, ToolCall } from '../../shared/types'
 import type { ResolvedAppSettings } from '../../shared/settings'
 import {
@@ -66,6 +66,12 @@ export interface CompanionTurnHooks {
 export type PartnerTurnContext = CompanionTurnContext
 export type PartnerTurnOutcome = CompanionTurnOutcome
 export type PartnerTurnHooks = CompanionTurnHooks
+export interface PreparedExtensions {
+  extraSystemPrompts: string[]
+  extraTools: ToolDefinition[]
+  dispose?(): Promise<void>
+}
+
 export interface ConversationRuntimeDependencies {
   sessions: PiSessionStore
   settingsSnapshot(): ResolvedAppSettings
@@ -73,6 +79,11 @@ export interface ConversationRuntimeDependencies {
   legacy?: { list(): AgentSessionSummary[]; load(id: string): SessionDocument | null }
   createSession?(options: DesktopSessionOptions): Promise<AgentSession>
   prepareCompanion?(context: CompanionTurnContext): Promise<CompanionTurnHooks>
+  prepareExtensions?(context: {
+    workspacePath: string | null
+    settings: ResolvedAppSettings
+    signal: AbortSignal
+  }): Promise<PreparedExtensions>
   authorizationTimeoutMs?: number
   editSnapshots?: EditSnapshotStore
   snapshots?: DesktopSnapshotStore
@@ -251,6 +262,7 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
           origin: input.origin,
           toolName: input.name,
           path: input.path,
+          ...(input.argsSummary !== undefined ? { argsSummary: input.argsSummary } : {}),
         }
       }
       state.run!.phase = 'authorizing'
@@ -312,6 +324,7 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
     publish()
     current.task = (async () => {
       let unsubscribe: (() => void) | undefined
+      let extensions: PreparedExtensions | undefined
       let responseText = ''
       let turnFailed = false
       let turnCancelled = false
@@ -323,9 +336,19 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
           settings, signal,
         })
         signal.throwIfAborted()
+        if (request.origin !== 'proactive' && deps.prepareExtensions) {
+          extensions = await deps.prepareExtensions({
+            workspacePath: state.workspacePath ?? null,
+            settings,
+            signal,
+          })
+          signal.throwIfAborted()
+        }
         current.session = await (deps.createSession ?? createDesktopSession)({
           manager, agentDir: deps.sessions.agentDir, workspacePath: state.workspacePath ?? null,
           settings, signal, systemPrompt: current.hooks?.systemPrompt,
+          extraSystemPrompts: extensions?.extraSystemPrompts,
+          extraTools: extensions?.extraTools,
           proactive: request.origin === 'proactive', origin: request.origin,
           ephemeralImages, trustedScopes, editSnapshots: deps.editSnapshots,
           sessionId: state.sessionId, web: deps.web(settings), authorize,
@@ -351,6 +374,11 @@ export function createConversationRuntime(deps: ConversationRuntimeDependencies)
       } finally {
         unsubscribe?.()
         current.session?.dispose()
+        try {
+          await extensions?.dispose?.()
+        } catch (error) {
+          console.warn('[ConversationRuntime] Failed to dispose extensions:', error)
+        }
         current.live = undefined
         approval?.settle(false)
         try {

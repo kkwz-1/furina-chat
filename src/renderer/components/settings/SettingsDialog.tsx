@@ -6,6 +6,79 @@ import type {
   SettingsView,
   SettingsUpdate,
 } from '../../../shared/settings'
+import type {
+  LocalSkillSummary,
+  McpServerConfig,
+  McpServerStatus,
+} from '../../../shared/types'
+
+interface McpServerDraft {
+  key: string
+  id: string
+  name: string
+  command: string
+  argsText: string
+  enabled: boolean
+}
+
+const MCP_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/i
+
+function formatCommandArgs(args: readonly string[]): string {
+  return args
+    .map((arg) => (/[\s"]/u.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg))
+    .join(' ')
+}
+
+function parseCommandArgs(raw: string): string[] {
+  const args: string[] = []
+  let current = ''
+  let inToken = false
+  let quote: '"' | "'" | null = null
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < raw.length && raw[i + 1] === '"') {
+        current += '"'
+        i += 1
+        continue
+      }
+      if (ch === quote) {
+        quote = null
+      } else {
+        current += ch
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      inToken = true
+      continue
+    }
+    if (/\s/u.test(ch)) {
+      if (inToken) {
+        args.push(current)
+        current = ''
+        inToken = false
+      }
+      continue
+    }
+    current += ch
+    inToken = true
+  }
+  if (inToken) args.push(current)
+  return args
+}
+
+function toMcpServerConfig(draft: McpServerDraft): McpServerConfig {
+  return {
+    id: draft.id.trim(),
+    name: draft.name.trim() || draft.id.trim(),
+    command: draft.command.trim(),
+    args: parseCommandArgs(draft.argsText),
+    enabled: draft.enabled,
+  }
+}
 
 interface SettingsDialogProps {
   isOpen: boolean
@@ -43,6 +116,14 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
   const [hasSttApiKey, setHasSttApiKey] = useState(false)
   const [clearSttApiKey, setClearSttApiKey] = useState(false)
   const [sttExpanded, setSttExpanded] = useState(false)
+  const [workspaceContextEnabled, setWorkspaceContextEnabled] = useState(true)
+  const [enabledSkillIds, setEnabledSkillIds] = useState<string[]>([])
+  const [availableSkills, setAvailableSkills] = useState<LocalSkillSummary[]>([])
+  const [skillsLoading, setSkillsLoading] = useState(false)
+  const [mcpServers, setMcpServers] = useState<McpServerDraft[]>([])
+  const [mcpTesting, setMcpTesting] = useState<Record<string, boolean>>({})
+  const [mcpTestResults, setMcpTestResults] = useState<Record<string, McpServerStatus | undefined>>({})
+  const [extensionError, setExtensionError] = useState<string | null>(null)
   const [securityError, setSecurityError] =
     useState<SettingsSecurityError>()
   const [saved, setSaved] = useState(false)
@@ -81,9 +162,33 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
         setHasSttApiKey(s.hasSttApiKey)
         setClearSttApiKey(false)
         setSttExpanded(Boolean(s.sttEnabled || s.hasSttApiKey || s.sttBaseURL))
+        setWorkspaceContextEnabled(s.workspaceContextEnabled ?? true)
+        setEnabledSkillIds(Array.isArray(s.enabledSkillIds) ? [...s.enabledSkillIds] : [])
+        setMcpServers(
+          Array.isArray(s.mcpServers)
+            ? s.mcpServers.map((server, idx) => ({
+                key: `mcp_${idx}_${server.id}`,
+                id: server.id,
+                name: server.name,
+                command: server.command,
+                argsText: formatCommandArgs(server.args),
+                enabled: server.enabled,
+              }))
+            : [],
+        )
+        setMcpTesting({})
+        setMcpTestResults({})
+        setExtensionError(null)
         setTestResults({})
         setSecurityError(s.securityError)
       })
+
+      setSkillsLoading(true)
+      void window.api
+        .listLocalSkills()
+        .then((skills) => setAvailableSkills(skills))
+        .catch(() => setAvailableSkills([]))
+        .finally(() => setSkillsLoading(false))
     }
   }, [isOpen])
 
@@ -119,7 +224,107 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
     }
   }
 
+  const handleToggleSkill = (skillId: string) => {
+    setEnabledSkillIds((prev) =>
+      prev.includes(skillId)
+        ? prev.filter((id) => id !== skillId)
+        : prev.length < 64
+          ? [...prev, skillId]
+          : prev,
+    )
+  }
+
+  const handleAddMcpServer = () => {
+    setExtensionError(null)
+    setMcpServers((prev) => {
+      if (prev.length >= 16) return prev
+      const existingIds = new Set(prev.map((item) => item.id.trim().toLowerCase()))
+      let index = prev.length + 1
+      while (existingIds.has(`mcp-${index}`)) index += 1
+      const id = `mcp-${index}`
+      return [
+        ...prev,
+        {
+          key: `mcp_${Date.now()}_${index}`,
+          id,
+          name: id,
+          command: '',
+          argsText: '',
+          enabled: true,
+        },
+      ]
+    })
+  }
+
+  const handleUpdateMcpServer = (
+    key: string,
+    patch: Partial<Omit<McpServerDraft, 'key'>>,
+  ) => {
+    setExtensionError(null)
+    setMcpServers((prev) =>
+      prev.map((item) => (item.key === key ? { ...item, ...patch } : item)),
+    )
+  }
+
+  const handleRemoveMcpServer = (key: string) => {
+    setExtensionError(null)
+    setMcpServers((prev) => prev.filter((item) => item.key !== key))
+    setMcpTestResults((prev) => {
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+  }
+
+  const handleTestMcpServer = async (draft: McpServerDraft) => {
+    setMcpTesting((prev) => ({ ...prev, [draft.key]: true }))
+    setMcpTestResults((prev) => ({ ...prev, [draft.key]: undefined }))
+    try {
+      const result = await window.api.testMcpServer(toMcpServerConfig(draft))
+      setMcpTestResults((prev) => ({ ...prev, [draft.key]: result }))
+    } catch {
+      setMcpTestResults((prev) => ({
+        ...prev,
+        [draft.key]: {
+          id: draft.id,
+          name: draft.name || draft.id,
+          ok: false,
+          toolCount: 0,
+          error: '测试 MCP 连接失败',
+        },
+      }))
+    } finally {
+      setMcpTesting((prev) => ({ ...prev, [draft.key]: false }))
+    }
+  }
+
   const handleSave = async () => {
+    setExtensionError(null)
+    const validatedMcpServers: McpServerConfig[] = []
+    const seenIds = new Set<string>()
+    for (const draft of mcpServers) {
+      const config = toMcpServerConfig(draft)
+      if (!MCP_ID_PATTERN.test(config.id)) {
+        setExtensionError('MCP 服务 ID 仅支持字母、数字、下划线和连字符（1-32 字符）。')
+        return
+      }
+      const lowerId = config.id.toLowerCase()
+      if (seenIds.has(lowerId)) {
+        setExtensionError(`MCP 服务 ID「${config.id}」重复，请修改后重试。`)
+        return
+      }
+      seenIds.add(lowerId)
+      if (!config.command) {
+        setExtensionError(`MCP 服务「${config.id}」的启动命令不能为空。`)
+        return
+      }
+      if (config.args.length > 32) {
+        setExtensionError(`MCP 服务「${config.id}」参数数量超过 32 个上限。`)
+        return
+      }
+      validatedMcpServers.push(config)
+    }
+
     const update: SettingsUpdate = {
       ...modelUpdate, focusMode, characterName, memoryEnabled,
       embeddingEnabled, embeddingModel, embeddingBaseURL, vectorWeight,
@@ -133,6 +338,9 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
       sttBaseURL: sttBaseURL.trim(),
       sttModel: sttModel.trim() || 'whisper-1',
       clearSttApiKey,
+      workspaceContextEnabled,
+      enabledSkillIds,
+      mcpServers: validatedMcpServers,
     }
     if (tavilyApiKey.trim()) update.tavilyApiKey = tavilyApiKey.trim()
     if (embeddingApiKey.trim()) {
@@ -470,6 +678,201 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
                 />
               </div>
             )}
+          </div>
+
+          {/* 扩展与工作区上下文 */}
+          <div className="border-t border-surface-200 dark:border-surface-700/30 pt-3 space-y-3">
+            <p className="text-[11px] font-medium text-surface-600 dark:text-surface-300">
+              扩展与工作区上下文
+            </p>
+
+            <ToggleField
+              label="读取工作区上下文（AGENTS.md / .furina.md）"
+              checked={workspaceContextEnabled}
+              onChange={setWorkspaceContextEnabled}
+            />
+            <p className="text-[10px] text-surface-400 dark:text-surface-500 -mt-1">
+              绑定工作区后，仅以纯文本指令读取根目录说明文件，不自动执行项目脚本或未知扩展。
+            </p>
+
+            {/* 本地 Skills */}
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-surface-500 dark:text-surface-400">
+                  本地 Skills（仅加载显式勾选的纯文本指令）
+                </span>
+                {skillsLoading && (
+                  <span className="text-[10px] text-surface-400">扫描中...</span>
+                )}
+              </div>
+              {availableSkills.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-surface-300 dark:border-surface-700 px-3 py-2 text-[10px] text-surface-400 dark:text-surface-500">
+                  未发现本地技能。可将技能说明放入 &lt;userData&gt;/ai-companion/skills/&lt;id&gt;/SKILL.md 后重新打开设置勾选启用。
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {availableSkills.map((skill) => {
+                    const checked = enabledSkillIds.includes(skill.id)
+                    return (
+                      <label
+                        key={skill.id}
+                        className="flex items-start gap-2 rounded-lg border border-surface-200 dark:border-surface-700/60 bg-surface-50 dark:bg-surface-800/40 px-2.5 py-2 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => handleToggleSkill(skill.id)}
+                          className="mt-0.5 accent-amber-500"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-medium text-surface-800 dark:text-surface-200 truncate">
+                              {skill.name}
+                            </span>
+                            <span className="font-mono text-[10px] text-surface-400">
+                              {skill.id}
+                            </span>
+                          </div>
+                          {skill.description && (
+                            <p className="text-[10px] text-surface-500 dark:text-surface-400 line-clamp-2">
+                              {skill.description}
+                            </p>
+                          )}
+                        </div>
+                      </label>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* 本地 MCP 工具 */}
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-surface-500 dark:text-surface-400">
+                  本地 MCP 工具（stdio，需显式启用且每次调用确认）
+                </span>
+                <button
+                  type="button"
+                  onClick={handleAddMcpServer}
+                  disabled={mcpServers.length >= 16}
+                  className="px-2 py-1 rounded-md text-[10px] font-medium border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 disabled:opacity-50 transition-colors"
+                >
+                  + 添加服务
+                </button>
+              </div>
+
+              {extensionError && (
+                <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[10px] text-red-500 dark:text-red-400">
+                  {extensionError}
+                </p>
+              )}
+
+              {mcpServers.length === 0 ? (
+                <p className="text-[10px] text-surface-400 dark:text-surface-500">
+                  尚未配置本地 stdio MCP 服务。启用后仅在每轮需要时拉起，并在退出本轮时自动清理子进程。
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {mcpServers.map((server) => {
+                    const testResult = mcpTestResults[server.key]
+                    const isTesting = Boolean(mcpTesting[server.key])
+                    return (
+                      <div
+                        key={server.key}
+                        className="rounded-lg border border-surface-200 dark:border-surface-700/60 bg-surface-50 dark:bg-surface-800/40 p-2.5 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <ToggleField
+                            label={server.enabled ? '已启用' : '未启用'}
+                            checked={server.enabled}
+                            onChange={(checked) =>
+                              handleUpdateMcpServer(server.key, { enabled: checked })
+                            }
+                          />
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => { void handleTestMcpServer(server) }}
+                              disabled={isTesting}
+                              className="px-2 py-1 rounded text-[10px] font-medium border border-surface-300 dark:border-surface-600/40 text-surface-600 dark:text-surface-300 hover:bg-surface-200 dark:hover:bg-surface-700 disabled:opacity-50"
+                            >
+                              {isTesting ? '测试中...' : '测试'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveMcpServer(server.key)}
+                              className="px-2 py-1 rounded text-[10px] font-medium border border-red-500/20 bg-red-500/5 text-red-500 hover:bg-red-500/10"
+                            >
+                              移除
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={server.id}
+                            onChange={(e) =>
+                              handleUpdateMcpServer(server.key, { id: e.target.value })
+                            }
+                            placeholder="服务 ID (如 fs)"
+                            spellCheck={false}
+                            className="px-2.5 py-1.5 rounded text-xs bg-white dark:bg-surface-900 border border-surface-300 dark:border-surface-600/50 text-surface-900 dark:text-white"
+                          />
+                          <input
+                            type="text"
+                            value={server.name}
+                            onChange={(e) =>
+                              handleUpdateMcpServer(server.key, { name: e.target.value })
+                            }
+                            placeholder="显示名称"
+                            spellCheck={false}
+                            className="px-2.5 py-1.5 rounded text-xs bg-white dark:bg-surface-900 border border-surface-300 dark:border-surface-600/50 text-surface-900 dark:text-white"
+                          />
+                        </div>
+
+                        <input
+                          type="text"
+                          value={server.command}
+                          onChange={(e) =>
+                            handleUpdateMcpServer(server.key, { command: e.target.value })
+                          }
+                          placeholder="启动命令（如 npx 或 node）"
+                          spellCheck={false}
+                          className="w-full px-2.5 py-1.5 rounded text-xs bg-white dark:bg-surface-900 border border-surface-300 dark:border-surface-600/50 text-surface-900 dark:text-white"
+                        />
+
+                        <input
+                          type="text"
+                          value={server.argsText}
+                          onChange={(e) =>
+                            handleUpdateMcpServer(server.key, { argsText: e.target.value })
+                          }
+                          placeholder="命令参数（空格分隔，含空格请加引号）"
+                          spellCheck={false}
+                          className="w-full px-2.5 py-1.5 rounded text-xs bg-white dark:bg-surface-900 border border-surface-300 dark:border-surface-600/50 text-surface-900 dark:text-white"
+                        />
+
+                        {testResult && (
+                          <p
+                            className={`text-[10px] ${
+                              testResult.ok
+                                ? 'text-emerald-500 dark:text-emerald-400'
+                                : 'text-red-500 dark:text-red-400'
+                            }`}
+                          >
+                            {testResult.ok
+                              ? `✓ 连接成功，发现 ${testResult.toolCount} 个工具`
+                              : `✗ ${testResult.error || '连接失败'}`}
+                          </p>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 

@@ -239,6 +239,14 @@ export function classifyToolApproval(
     return { tier: 'auto', decision: 'allow' }
   }
 
+  if (toolName.startsWith('mcp__')) {
+    return {
+      tier: 'per_call',
+      decision: 'ask',
+      reason: 'MCP tool calls always require per-call confirmation.',
+    }
+  }
+
   // ADR 0005: Voice-triggered writes, commands, and browser opens are always per-call.
   if (origin === 'voice' && VOICE_GUARDED_TOOLS.has(toolName)) {
     return {

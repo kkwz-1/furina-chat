@@ -504,3 +504,79 @@ void test('SecretStore and SettingsStore remain backward-compatible with v1 secr
   assert.equal(store.loadResolvedSettings().apiKey, 'sk-old-main')
   assert.equal(store.loadResolvedSettings().ttsApiKey, 'sk-new-tts')
 })
+
+void test('SettingsStore validates and persists workspaceContextEnabled, enabledSkillIds, and mcpServers', () => {
+  const directory = createTemporaryDirectory()
+  const settingsPath = join(directory, 'settings.json')
+  const options = {
+    settingsPath,
+    secretStore: new SecretStore({
+      filePath: join(directory, 'secrets.dat'),
+      crypto: createFakeCrypto(),
+    }),
+  }
+  const store = new SettingsStore(options)
+
+  const initial = store.loadView()
+  assert.equal(initial.workspaceContextEnabled, true)
+  assert.deepEqual(initial.enabledSkillIds, [])
+  assert.deepEqual(initial.mcpServers, [])
+
+  const saved = store.save({
+    workspaceContextEnabled: false,
+    enabledSkillIds: ['code-review', 'my.skill_1', 'code-review'],
+    mcpServers: [
+      {
+        id: 'fs-tools',
+        name: '  Local   FS  ',
+        command: '  npx  ',
+        args: ['-y', '@example/mcp-fs'],
+        enabled: true,
+      },
+    ],
+  })
+  assert.equal(saved.workspaceContextEnabled, false)
+  assert.deepEqual(saved.enabledSkillIds, ['code-review', 'my.skill_1'])
+  assert.deepEqual(saved.mcpServers, [
+    {
+      id: 'fs-tools',
+      name: 'Local FS',
+      command: 'npx',
+      args: ['-y', '@example/mcp-fs'],
+      enabled: true,
+    },
+  ])
+
+  const restored = new SettingsStore(options)
+  assert.equal(restored.loadResolvedSettings().workspaceContextEnabled, false)
+  assert.deepEqual(restored.loadResolvedSettings().enabledSkillIds, ['code-review', 'my.skill_1'])
+  assert.equal(restored.loadResolvedSettings().mcpServers.length, 1)
+
+  // Invalid enabledSkillIds (traversal, empty, > 64 entries) and invalid mcpServers are rejected cleanly.
+  const tooManySkills = Array.from({ length: 65 }, (_, index) => `skill-${index}`)
+  for (const invalidSkills of [['../escape'], [''], ['bad/id'], tooManySkills]) {
+    const afterInvalid = restored.save({ enabledSkillIds: invalidSkills })
+    assert.deepEqual(afterInvalid.enabledSkillIds, ['code-review', 'my.skill_1'])
+  }
+
+  const tooManyServers = Array.from({ length: 17 }, (_, index) => ({
+    id: `srv-${index}`,
+    name: `Server ${index}`,
+    command: 'node',
+    args: [],
+    enabled: false,
+  }))
+  for (const invalidServers of [
+    [{ id: '../bad', name: 'Bad', command: 'node', args: [], enabled: true }],
+    [{ id: 'ok', name: 'Empty cmd', command: '   ', args: [], enabled: true }],
+    [
+      { id: 'dup', name: 'One', command: 'node', args: [], enabled: true },
+      { id: 'DUP', name: 'Two', command: 'node', args: [], enabled: false },
+    ],
+    tooManyServers,
+  ]) {
+    const afterInvalid = restored.save({ mcpServers: invalidServers })
+    assert.equal(afterInvalid.mcpServers.length, 1)
+    assert.equal(afterInvalid.mcpServers[0].id, 'fs-tools')
+  }
+})

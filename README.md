@@ -11,6 +11,7 @@ Furina 是面向 Windows 10/11 x64 的桌面伙伴与 Pi 驱动 Agent。每个�
 - 文件路径经过真实路径检查，拒绝越界、junction / symlink 逃逸及解析失败。PowerShell 每次显示完整命令与工作目录并单独确认；工作目录不是系统沙箱。
 - 工具活动折叠展示参数、输出、diff、退出码；切换会话会取消旧运行，过期确认不能执行工具。
 - 保留 Tavily 搜索、受限网页读取和单次确认后的浏览器打开。
+- 支持可选的**工作区上下文**（纯文本读取工作区根目录 `AGENTS.md` / `.furina.md` / `CLAUDE.md`）、**显式勾选的本地 Skills**（`<userData>/ai-companion/skills/<id>/SKILL.md` 纯文本指令）以及**显式启用的本地 stdio MCP 工具**（逐次确认、不自动发现未知 Pi 扩展）。
 - 旧 JSON 历史只读；“导入并继续”仅复制已完成的用户/助手文本到新 Pi 会话。
 - 长期记忆与角色状态在回复结束后于后台异步更新，不阻塞下一轮输入；Live2D 桌面精灵可从侧边栏或托盘按需显示/隐藏（本地 Python TTS/STT sidecar 已按 ADR 0007 退役）。
 
@@ -53,6 +54,7 @@ npm run package
 - `settings.json`：非敏感设置与密钥配置状态。
 - `secrets.dat`：由 Windows `safeStorage` 加密的供应商、搜索和嵌入密钥。
 - `pi/sessions/*.jsonl`：Pi 原生会话、工具结果与压缩记录，本地明文。
+- `skills/<id>/SKILL.md`：可选本地技能目录（仅加载用户在设置中显式勾选的纯文本指令）。
 - `history/*.json`：旧聊天历史，只读保留。
 - `memory.json`：长期记忆，本地明文。
 

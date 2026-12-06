@@ -23,6 +23,14 @@ if (packaged) {
 const profile = mkdtempSync(join(root, '.cache/electron-smoke-'))
 const workspace = join(profile, '工作区 with spaces')
 mkdirSync(workspace)
+writeFileSync(join(workspace, 'AGENTS.md'), 'Smoke workspace rule: use concise verification.', 'utf8')
+const smokeSkillDir = join(profile, 'ai-companion/skills/smoke-skill')
+mkdirSync(smokeSkillDir, { recursive: true })
+writeFileSync(
+  join(smokeSkillDir, 'SKILL.md'),
+  '---\nname: Smoke Skill\ndescription: Smoke test local skill\n---\nFollow smoke checklist.',
+  'utf8',
+)
 app.setPath('userData', profile)
 app.setName(`furina-smoke-${Date.now()}`)
 process.argv.push('--smoke-test')
@@ -36,6 +44,13 @@ const server = createServer((request, response) => {
     const input = JSON.parse(body)
     assert.equal(input.model, 'smoke-model')
     modelCalls++
+    if (modelCalls === 1) {
+      assert.equal(
+        JSON.stringify(input.messages).includes('Smoke workspace rule: use concise verification.'),
+        true,
+        'Expected AGENTS.md workspace context in model system prompt',
+      )
+    }
     const calls = [
       { name: 'write', arguments: JSON.stringify({ path: '结果.txt', content: 'Pi smoke 中文' }) },
       { name: 'edit', arguments: JSON.stringify({ path: '结果.txt', edits: [{ oldText: '中文', newText: '中文 v2' }] }) },
@@ -89,6 +104,13 @@ async function run() {
   assert.equal(settings.hasApiKey, true)
   assert.equal(settings.apiKey, undefined)
   assert.equal(settings.focusMode, false)
+  assert.equal(settings.workspaceContextEnabled, true)
+  assert.deepEqual(settings.enabledSkillIds, [])
+  assert.deepEqual(settings.mcpServers, [])
+  const localSkills = await js('window.api.listLocalSkills()')
+  assert.equal(Array.isArray(localSkills) && localSkills.length === 1, true)
+  assert.equal(localSkills[0].id, 'smoke-skill')
+  assert.equal(localSkills[0].name, 'Smoke Skill')
   await js('Array.from(document.querySelectorAll("button")).find(button => button.textContent === "陪伴模式").click()')
   await waitFor(async () => (await js('window.api.getSettings()')).focusMode === true)
   await js('Array.from(document.querySelectorAll("button")).find(button => button.textContent === "专注模式").click()')
@@ -137,6 +159,7 @@ async function run() {
   await screenshot('result.png')
   await js('Array.from(document.querySelectorAll("button")).find(button => button.textContent === "设置").click()')
   await waitFor(async () => js('Boolean(document.querySelector("input[list=pi-models]"))'))
+  await waitFor(async () => js('document.body.innerText.includes("扩展与工作区上下文") && document.body.innerText.includes("Smoke Skill")'))
   await screenshot('settings.png')
 
   // Exercise lazy Quick Bar creation, clean render, and hide.

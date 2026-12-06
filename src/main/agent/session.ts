@@ -1,6 +1,7 @@
 import {
   createAgentSession, DefaultResourceLoader, SettingsManager,
   type SessionManager,
+  type ToolDefinition,
 } from '@earendil-works/pi-coding-agent'
 import type { ImageContent } from '@earendil-works/pi-ai/compat'
 import type { AppSettings } from '../../shared/types'
@@ -25,6 +26,8 @@ export interface DesktopSessionOptions {
   settings: AppSettings
   signal: AbortSignal
   systemPrompt?: string
+  extraSystemPrompts?: string[]
+  extraTools?: ToolDefinition[]
   proactive?: boolean
   origin?: TurnOrigin
   ephemeralImages?: ImageContent[]
@@ -42,6 +45,7 @@ export interface DesktopSessionOptions {
     trustScope?: TrustScope
     origin?: TurnOrigin
     path?: string
+    argsSummary?: string
   }, signal?: AbortSignal): Promise<boolean>
 }
 
@@ -57,18 +61,24 @@ export async function createDesktopSession(options: DesktopSessionOptions) {
   }
   const cwd = manager.getCwd()
   const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } })
+  const extraSystemPrompts = (options.extraSystemPrompts ?? [])
+    .map(text => text.trim())
+    .filter(Boolean)
   const resourceLoader = new DefaultResourceLoader({
     cwd, agentDir: options.agentDir, settingsManager,
     noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
     systemPrompt: options.systemPrompt,
-    appendSystemPrompt: [workspace
-      ? `User-selected workspace: ${workspace}. File tools are restricted to this workspace. Every PowerShell command requires approval. The working directory is not an OS sandbox; commands may affect other locations. Do not ask PowerShell to bypass denied file access.`
-      : 'No workspace is selected. Only conversation and web tools are available.'],
+    appendSystemPrompt: [
+      workspace
+        ? `User-selected workspace: ${workspace}. File tools are restricted to this workspace. Every PowerShell command requires approval. The working directory is not an OS sandbox; commands may affect other locations. Do not ask PowerShell to bypass denied file access.`
+        : 'No workspace is selected. Only conversation and web tools are available.',
+      ...extraSystemPrompts,
+    ],
   })
   await resourceLoader.reload()
   signal.throwIfAborted()
   const terminalResults = new Map<string, TerminalResult>()
-  const tools = options.proactive
+  const baseTools = options.proactive
     ? []
     : createDesktopTools(
         workspace,
@@ -76,6 +86,11 @@ export async function createDesktopSession(options: DesktopSessionOptions) {
         (id, result) => terminalResults.set(id, result),
         { editSnapshots: options.editSnapshots, sessionId: options.sessionId },
       )
+  const baseToolNames = new Set(baseTools.map(tool => tool.name))
+  const safeExtraTools = options.proactive
+    ? []
+    : (options.extraTools ?? []).filter(tool => !baseToolNames.has(tool.name))
+  const tools = [...baseTools, ...safeExtraTools]
   const { session } = await createAgentSession({
     cwd, agentDir: options.agentDir, modelRuntime: runtime, model,
     tools: tools.map(tool => tool.name), customTools: tools,
@@ -133,7 +148,7 @@ export async function createDesktopSession(options: DesktopSessionOptions) {
         return { block: true, reason: 'Path is missing or outside the authorized workspace.' }
       }
     }
-    if (APPROVAL_GUARDED_TOOLS.has(name)) {
+    if (APPROVAL_GUARDED_TOOLS.has(name) || name.startsWith('mcp__')) {
       const origin = options.origin ?? 'text'
       const decision = classifyToolApproval({
         toolName: name,
@@ -142,6 +157,14 @@ export async function createDesktopSession(options: DesktopSessionOptions) {
         trustedScopes: options.trustedScopes ?? new Set(),
       })
       if (decision.decision === 'ask') {
+        let argsSummary: string | undefined
+        if (name.startsWith('mcp__')) {
+          try {
+            argsSummary = JSON.stringify(args ?? {}, null, 2).slice(0, 4000)
+          } catch {
+            argsSummary = '[unserializable arguments]'
+          }
+        }
         const allowed = await options.authorize({
           toolCallId: context.toolCall.id,
           name,
@@ -152,6 +175,7 @@ export async function createDesktopSession(options: DesktopSessionOptions) {
           trustScope: decision.trustScope,
           origin,
           path: typeof args.path === 'string' ? args.path : undefined,
+          ...(argsSummary !== undefined ? { argsSummary } : {}),
         }, toolSignal)
         signal.throwIfAborted()
         toolSignal?.throwIfAborted()

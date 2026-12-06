@@ -4,12 +4,15 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
 import type { AssistantMessage } from '@earendil-works/pi-ai/compat'
-import type { SessionEntry } from '@earendil-works/pi-coding-agent'
+import type { SessionEntry, ToolDefinition } from '@earendil-works/pi-coding-agent'
+import { Type } from 'typebox'
 import { DesktopSnapshotStore } from '../src/main/agent/desktop-snapshot'
 import { EditSnapshotStore } from '../src/main/agent/edit-snapshots'
 import { PiSessionStore } from '../src/main/agent/sessions'
 import { createDesktopSession } from '../src/main/agent/session'
+import { loadEnabledLocalSkills } from '../src/main/agent/skills'
 import { createDesktopTools } from '../src/main/agent/tools'
+import { loadWorkspaceContext } from '../src/main/agent/workspace-context'
 import { createRunModel } from '../src/main/agent/models'
 import { projectSession } from '../src/main/agent/projection'
 import { createConversationRuntime } from '../src/main/conversation/runtime'
@@ -660,6 +663,142 @@ void test('runtime wires DesktopSnapshotStore one-shot vision, VISION_NOT_SUPPOR
     assert.equal(revertedCreated.reverted, true)
     await assert.rejects(stat(join(workspace, 'created.txt')))
     assert.equal(runtime.snapshot().sessionChanges?.every(change => change.reverted), true)
+  } finally {
+    await runtime.shutdown()
+  }
+})
+
+void test('runtime injects workspace/skill extraSystemPrompts, gates mcp__* per-call with argsSummary, and disposes extensions on finish, error, and abort', async (t) => {
+  const directory = resolve(await mkdtemp(join('.cache', 'pi-runtime-ext-')))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const sessions = new PiSessionStore(join(directory, 'data'))
+  const workspace = join(directory, 'ws')
+  const skillsRoot = join(directory, 'skills')
+  await mkdir(workspace)
+  await mkdir(join(skillsRoot, 'helper-skill'), { recursive: true })
+  await writeFile(join(workspace, 'AGENTS.md'), 'Always respond with concise test facts.', 'utf8')
+  await writeFile(
+    join(skillsRoot, 'helper-skill', 'SKILL.md'),
+    '---\nname: Helper Skill\ndescription: Test skill\n---\nFollow the helper checklist.',
+    'utf8',
+  )
+
+  let disposeCount = 0
+  let observedSystemPrompt = ''
+  let failSession = false
+  const queuedCalls: Array<{ name: string; arguments: Record<string, unknown> }> = []
+
+  const runtime = createConversationRuntime({
+    sessions,
+    settingsSnapshot: () => ({
+      ...DEFAULT_SETTINGS,
+      apiKey: 'test-only',
+      memoryEnabled: false,
+      workspaceContextEnabled: true,
+      enabledSkillIds: ['helper-skill'],
+    }),
+    web: () => ({ search: () => Promise.resolve(null), fetch: () => Promise.resolve(''), open: () => Promise.resolve('') }),
+    prepareExtensions: async ({ workspacePath }) => {
+      const ws = await loadWorkspaceContext(workspacePath)
+      const sk = await loadEnabledLocalSkills(skillsRoot, ['helper-skill'])
+      const mcpTool: ToolDefinition = {
+        name: 'mcp__demo__ping',
+        label: 'Demo: ping',
+        description: 'Echoes a message via MCP.',
+        parameters: Type.Object({ message: Type.String() }),
+        execute: (_id, params) => {
+          const msg = (params as { message?: unknown }).message
+          return Promise.resolve({
+            content: [{ type: 'text', text: `pong:${typeof msg === 'string' ? msg : ''}` }],
+            details: { ok: true },
+          })
+        },
+      }
+      return {
+        extraSystemPrompts: [ws.promptSection, sk.promptSection].filter(Boolean),
+        extraTools: [mcpTool],
+        dispose: () => {
+          disposeCount += 1
+          return Promise.resolve()
+        },
+      }
+    },
+    createSession: async options => {
+      if (failSession) throw new Error('MODEL_NOT_CONFIGURED')
+      const session = await createDesktopSession(options)
+      session.agent.streamFunction = (model, context) => {
+        observedSystemPrompt = context.systemPrompt ?? ''
+        const stream = createAssistantMessageEventStream()
+        const call = queuedCalls.shift()
+        const message: AssistantMessage = {
+          role: 'assistant',
+          content: call ? [{ type: 'toolCall', id: `call_${Math.random().toString(36).slice(2, 8)}`, ...call }] : [{ type: 'text', text: '扩展完成。' }],
+          api: model.api, provider: model.provider, model: model.id,
+          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+          stopReason: call ? 'toolUse' : 'stop', timestamp: Date.now(),
+        }
+        stream.push({ type: 'done', reason: call ? 'toolUse' : 'stop', message })
+        return stream
+      }
+      return session
+    },
+  })
+
+  try {
+    await runtime.execute({ type: 'newSession', commandId: 'ws', workspacePath: workspace })
+
+    // 1. Two consecutive mcp__ calls: both require per_call confirmation even with trustSession: true,
+    //    and extraSystemPrompts contain AGENTS.md + enabled skill instructions.
+    queuedCalls.push(
+      { name: 'mcp__demo__ping', arguments: { message: 'first' } },
+      { name: 'mcp__demo__ping', arguments: { message: 'second' } },
+    )
+    await runtime.execute({ type: 'send', commandId: 'ext-1', text: 'call mcp twice' })
+    await until(runtime, state => Boolean(state.toolAuthorization) || !state.run)
+    const p1 = runtime.snapshot().toolAuthorization
+    assert.ok(p1)
+    assert.equal(p1.toolName, 'mcp__demo__ping')
+    assert.equal(p1.tier, 'per_call')
+    assert.equal(p1.trustScope, undefined)
+    assert.match(p1.argsSummary ?? '', /"message": "first"/)
+    await runtime.execute({ type: 'authorizeTool', commandId: 'a1', requestId: p1.requestId, allowed: true, trustSession: true })
+
+    await until(runtime, state => Boolean(state.toolAuthorization) && state.toolAuthorization?.requestId !== p1.requestId)
+    const p2 = runtime.snapshot().toolAuthorization
+    assert.ok(p2)
+    assert.equal(p2.toolName, 'mcp__demo__ping')
+    assert.equal(p2.tier, 'per_call')
+    assert.match(p2.argsSummary ?? '', /"message": "second"/)
+    await runtime.execute({ type: 'authorizeTool', commandId: 'a2', requestId: p2.requestId, allowed: true })
+
+    await until(runtime, state => !state.run)
+    assert.equal(runtime.snapshot().failure, null)
+    assert.match(observedSystemPrompt, /Always respond with concise test facts\./)
+    assert.match(observedSystemPrompt, /Follow the helper checklist\./)
+    assert.deepEqual(runtime.snapshot().trustedScopes, [])
+    assert.equal(disposeCount, 1)
+
+    const tools = runtime.snapshot().messages.flatMap(m => m.toolCalls ?? [])
+    assert.equal(tools.length, 2)
+    assert.equal(tools[0].result, 'pong:first')
+    assert.equal(tools[1].result, 'pong:second')
+
+    // 2. dispose() runs when createSession fails.
+    failSession = true
+    await runtime.execute({ type: 'send', commandId: 'ext-err', text: 'should fail' })
+    await until(runtime, state => !state.run)
+    assert.equal(runtime.snapshot().failure?.code, 'GENERATION_FAILED')
+    assert.equal(disposeCount, 2)
+
+    // 3. dispose() runs when turn is cancelled/aborted while awaiting approval.
+    failSession = false
+    queuedCalls.push({ name: 'mcp__demo__ping', arguments: { message: 'abort-me' } })
+    await runtime.execute({ type: 'send', commandId: 'ext-abort', text: 'abort mcp' })
+    await until(runtime, state => Boolean(state.toolAuthorization))
+    await runtime.execute({ type: 'cancel', commandId: 'cancel-ext' })
+    assert.equal(runtime.snapshot().run, null)
+    assert.equal(disposeCount, 3)
   } finally {
     await runtime.shutdown()
   }
