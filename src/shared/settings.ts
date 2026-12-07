@@ -7,6 +7,11 @@ export const SECRET_SETTING_KEYS = [
   'apiKey',
   'tavilyApiKey',
   'embeddingApiKey',
+  'openaiApiKey',
+  'anthropicApiKey',
+  'geminiApiKey',
+  'ttsApiKey',
+  'sttApiKey',
 ] as const
 
 export type SecretSettingKey = (typeof SECRET_SETTING_KEYS)[number]
@@ -33,18 +38,23 @@ export interface SettingsSecurityError {
 }
 
 export interface SettingsKeyStatus {
+  hasOpenaiApiKey: boolean
+  hasAnthropicApiKey: boolean
+  hasGeminiApiKey: boolean
   hasApiKey: boolean
   hasTavilyApiKey: boolean
   hasEmbeddingApiKey: boolean
+  hasTtsApiKey: boolean
+  hasSttApiKey: boolean
 }
 
-export interface SettingsDocumentV2
+export interface SettingsDocumentV3
   extends NonSensitiveSettings,
     SettingsKeyStatus {
-  schemaVersion: 2
+  schemaVersion: 3
 }
 
-export interface SettingsView extends SettingsDocumentV2 {
+export interface SettingsView extends SettingsDocumentV3 {
   securityError?: SettingsSecurityError
 }
 
@@ -54,6 +64,11 @@ export interface SettingsUpdate
   clearApiKey?: boolean
   clearTavilyApiKey?: boolean
   clearEmbeddingApiKey?: boolean
+  clearOpenaiApiKey?: boolean
+  clearAnthropicApiKey?: boolean
+  clearGeminiApiKey?: boolean
+  clearTtsApiKey?: boolean
+  clearSttApiKey?: boolean
 }
 
 export const DEFAULT_RESOLVED_SETTINGS: ResolvedAppSettings = {

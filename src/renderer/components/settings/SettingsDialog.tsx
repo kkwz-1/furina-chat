@@ -1,9 +1,84 @@
 import React, { useState, useEffect } from 'react'
+import ModelSettings from './ModelSettings'
 import { useChatStore } from '../../store/chatStore'
 import type {
   SettingsSecurityError,
+  SettingsView,
   SettingsUpdate,
 } from '../../../shared/settings'
+import type {
+  LocalSkillSummary,
+  McpServerConfig,
+  McpServerStatus,
+} from '../../../shared/types'
+
+interface McpServerDraft {
+  key: string
+  id: string
+  name: string
+  command: string
+  argsText: string
+  enabled: boolean
+}
+
+const MCP_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/i
+
+function formatCommandArgs(args: readonly string[]): string {
+  return args
+    .map((arg) => (/[\s"]/u.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg))
+    .join(' ')
+}
+
+function parseCommandArgs(raw: string): string[] {
+  const args: string[] = []
+  let current = ''
+  let inToken = false
+  let quote: '"' | "'" | null = null
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < raw.length && raw[i + 1] === '"') {
+        current += '"'
+        i += 1
+        continue
+      }
+      if (ch === quote) {
+        quote = null
+      } else {
+        current += ch
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      inToken = true
+      continue
+    }
+    if (/\s/u.test(ch)) {
+      if (inToken) {
+        args.push(current)
+        current = ''
+        inToken = false
+      }
+      continue
+    }
+    current += ch
+    inToken = true
+  }
+  if (inToken) args.push(current)
+  return args
+}
+
+function toMcpServerConfig(draft: McpServerDraft): McpServerConfig {
+  return {
+    id: draft.id.trim(),
+    name: draft.name.trim() || draft.id.trim(),
+    command: draft.command.trim(),
+    args: parseCommandArgs(draft.argsText),
+    enabled: draft.enabled,
+  }
+}
 
 interface SettingsDialogProps {
   isOpen: boolean
@@ -11,10 +86,10 @@ interface SettingsDialogProps {
 }
 
 const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
-  const [baseURL, setBaseURL] = useState('')
-  const [apiKey, setApiKey] = useState('')
+  const [settingsView, setSettingsView] = useState<SettingsView>()
+  const [modelUpdate, setModelUpdate] = useState<SettingsUpdate>({})
+  const [focusMode, setFocusMode] = useState(false)
   const [tavilyApiKey, setTavilyApiKey] = useState('')
-  const [model, setModel] = useState('')
   const [characterName, setCharacterName] = useState('')
   const [memoryEnabled, setMemoryEnabled] = useState(false)
   const [embeddingEnabled, setEmbeddingEnabled] = useState(false)
@@ -22,24 +97,33 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
   const [embeddingApiKey, setEmbeddingApiKey] = useState('')
   const [embeddingBaseURL, setEmbeddingBaseURL] = useState('')
   const [vectorWeight, setVectorWeight] = useState(0.7)
-  const [ttsEnabled, setTtsEnabled] = useState(false)
-  const [ttsEngine, setTtsEngine] = useState<'gpt-sovits' | 'genie'>('gpt-sovits')
-  const [gptSovitsWorkPath, setGptSovitsWorkPath] = useState('')
-  const [gptModelPath, setGptModelPath] = useState('')
-  const [sovitsModelPath, setSovitsModelPath] = useState('')
-  const [textLang, setTextLang] = useState('zh')
-  const [genieTtsWorkPath, setGenieTtsWorkPath] = useState('')
-  const [onnxModelDir, setOnnxModelDir] = useState('')
-  const [refAudioPath, setRefAudioPath] = useState('')
-  const [promptText, setPromptText] = useState('')
-  const [promptLang, setPromptLang] = useState('')
-  const [speedFactor, setSpeedFactor] = useState(1.0)
-  const [hasApiKey, setHasApiKey] = useState(false)
   const [hasTavilyApiKey, setHasTavilyApiKey] = useState(false)
   const [hasEmbeddingApiKey, setHasEmbeddingApiKey] = useState(false)
-  const [clearApiKey, setClearApiKey] = useState(false)
   const [clearTavilyApiKey, setClearTavilyApiKey] = useState(false)
   const [clearEmbeddingApiKey, setClearEmbeddingApiKey] = useState(false)
+  const [ttsEnabled, setTtsEnabled] = useState(false)
+  const [ttsBaseURL, setTtsBaseURL] = useState('')
+  const [ttsModel, setTtsModel] = useState('tts-1')
+  const [ttsVoice, setTtsVoice] = useState('alloy')
+  const [ttsApiKey, setTtsApiKey] = useState('')
+  const [hasTtsApiKey, setHasTtsApiKey] = useState(false)
+  const [clearTtsApiKey, setClearTtsApiKey] = useState(false)
+  const [ttsExpanded, setTtsExpanded] = useState(false)
+  const [sttEnabled, setSttEnabled] = useState(false)
+  const [sttBaseURL, setSttBaseURL] = useState('')
+  const [sttModel, setSttModel] = useState('whisper-1')
+  const [sttApiKey, setSttApiKey] = useState('')
+  const [hasSttApiKey, setHasSttApiKey] = useState(false)
+  const [clearSttApiKey, setClearSttApiKey] = useState(false)
+  const [sttExpanded, setSttExpanded] = useState(false)
+  const [workspaceContextEnabled, setWorkspaceContextEnabled] = useState(true)
+  const [enabledSkillIds, setEnabledSkillIds] = useState<string[]>([])
+  const [availableSkills, setAvailableSkills] = useState<LocalSkillSummary[]>([])
+  const [skillsLoading, setSkillsLoading] = useState(false)
+  const [mcpServers, setMcpServers] = useState<McpServerDraft[]>([])
+  const [mcpTesting, setMcpTesting] = useState<Record<string, boolean>>({})
+  const [mcpTestResults, setMcpTestResults] = useState<Record<string, McpServerStatus | undefined>>({})
+  const [extensionError, setExtensionError] = useState<string | null>(null)
   const [securityError, setSecurityError] =
     useState<SettingsSecurityError>()
   const [saved, setSaved] = useState(false)
@@ -49,37 +133,62 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
   useEffect(() => {
     if (isOpen) {
       void window.api.getSettings().then((s) => {
-        setBaseURL(s.baseURL || '')
-        setApiKey('')
+        setSettingsView(s)
+        setFocusMode(Boolean(s.focusMode))
         setTavilyApiKey('')
-        setModel(s.model || '')
-        setCharacterName(s.characterName || '')
+        setCharacterName('芙宁娜')
         setMemoryEnabled(s.memoryEnabled ?? false)
         setEmbeddingEnabled(s.embeddingEnabled ?? false)
         setEmbeddingModel(s.embeddingModel || '')
         setEmbeddingApiKey('')
         setEmbeddingBaseURL(s.embeddingBaseURL || '')
         setVectorWeight(s.vectorWeight ?? 0.7)
-        setTtsEnabled(s.ttsEnabled ?? false)
-        setTtsEngine(s.ttsEngine || 'gpt-sovits')
-        setGptSovitsWorkPath(s.gptSovitsWorkPath || '')
-        setGptModelPath(s.gptModelPath || '')
-        setSovitsModelPath(s.sovitsModelPath || '')
-        setTextLang(s.textLang || 'zh')
-        setGenieTtsWorkPath(s.genieTtsWorkPath || '')
-        setOnnxModelDir(s.onnxModelDir || '')
-        setRefAudioPath(s.refAudioPath || '')
-        setPromptText(s.promptText || '')
-        setPromptLang(s.promptLang || 'zh')
-        setSpeedFactor(s.speedFactor ?? 1.0)
-        setHasApiKey(s.hasApiKey)
         setHasTavilyApiKey(s.hasTavilyApiKey)
         setHasEmbeddingApiKey(s.hasEmbeddingApiKey)
-        setClearApiKey(false)
         setClearTavilyApiKey(false)
         setClearEmbeddingApiKey(false)
+        setTtsEnabled(Boolean(s.ttsEnabled))
+        setTtsBaseURL(s.ttsBaseURL || '')
+        setTtsModel(s.ttsModel || 'tts-1')
+        setTtsVoice(s.ttsVoice || 'alloy')
+        setTtsApiKey('')
+        setHasTtsApiKey(s.hasTtsApiKey)
+        setClearTtsApiKey(false)
+        setTtsExpanded(Boolean(s.ttsEnabled || s.hasTtsApiKey || s.ttsBaseURL))
+        setSttEnabled(Boolean(s.sttEnabled))
+        setSttBaseURL(s.sttBaseURL || '')
+        setSttModel(s.sttModel || 'whisper-1')
+        setSttApiKey('')
+        setHasSttApiKey(s.hasSttApiKey)
+        setClearSttApiKey(false)
+        setSttExpanded(Boolean(s.sttEnabled || s.hasSttApiKey || s.sttBaseURL))
+        setWorkspaceContextEnabled(s.workspaceContextEnabled ?? true)
+        setEnabledSkillIds(Array.isArray(s.enabledSkillIds) ? [...s.enabledSkillIds] : [])
+        setMcpServers(
+          Array.isArray(s.mcpServers)
+            ? s.mcpServers.map((server, idx) => ({
+                key: `mcp_${idx}_${server.id}`,
+                id: server.id,
+                name: server.name,
+                command: server.command,
+                argsText: formatCommandArgs(server.args),
+                enabled: server.enabled,
+              }))
+            : [],
+        )
+        setMcpTesting({})
+        setMcpTestResults({})
+        setExtensionError(null)
+        setTestResults({})
         setSecurityError(s.securityError)
       })
+
+      setSkillsLoading(true)
+      void window.api
+        .listLocalSkills()
+        .then((skills) => setAvailableSkills(skills))
+        .catch(() => setAvailableSkills([]))
+        .finally(() => setSkillsLoading(false))
     }
   }, [isOpen])
 
@@ -88,7 +197,23 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
     setTestResults((r) => ({ ...r, [service]: undefined }))
     try {
       const result = await window.api.testConnection(
-        { apiKey, baseURL, model, tavilyApiKey, embeddingEnabled, embeddingModel, embeddingApiKey, embeddingBaseURL },
+        {
+          ...modelUpdate,
+          tavilyApiKey,
+          embeddingEnabled,
+          embeddingModel,
+          embeddingApiKey,
+          embeddingBaseURL,
+          ttsEnabled,
+          ttsBaseURL: ttsBaseURL.trim(),
+          ttsModel: ttsModel.trim() || 'tts-1',
+          ttsVoice: ttsVoice.trim() || 'alloy',
+          ttsApiKey,
+          sttEnabled,
+          sttBaseURL: sttBaseURL.trim(),
+          sttModel: sttModel.trim() || 'whisper-1',
+          sttApiKey,
+        },
         service,
       )
       setTestResults((r) => ({ ...r, [service]: result }))
@@ -99,36 +224,150 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
     }
   }
 
-  const handleSave = async () => {
-    const update: SettingsUpdate = {
-      baseURL, model, characterName, memoryEnabled,
-      embeddingEnabled, embeddingModel, embeddingBaseURL, vectorWeight,
-      ttsEnabled, ttsEngine, gptSovitsWorkPath, gptModelPath, sovitsModelPath, textLang,
-      genieTtsWorkPath, onnxModelDir,
-      refAudioPath, promptText, promptLang, speedFactor,
-      clearApiKey, clearTavilyApiKey, clearEmbeddingApiKey,
+  const handleToggleSkill = (skillId: string) => {
+    setEnabledSkillIds((prev) =>
+      prev.includes(skillId)
+        ? prev.filter((id) => id !== skillId)
+        : prev.length < 64
+          ? [...prev, skillId]
+          : prev,
+    )
+  }
+
+  const handleAddMcpServer = () => {
+    setExtensionError(null)
+    setMcpServers((prev) => {
+      if (prev.length >= 16) return prev
+      const existingIds = new Set(prev.map((item) => item.id.trim().toLowerCase()))
+      let index = prev.length + 1
+      while (existingIds.has(`mcp-${index}`)) index += 1
+      const id = `mcp-${index}`
+      return [
+        ...prev,
+        {
+          key: `mcp_${Date.now()}_${index}`,
+          id,
+          name: id,
+          command: '',
+          argsText: '',
+          enabled: true,
+        },
+      ]
+    })
+  }
+
+  const handleUpdateMcpServer = (
+    key: string,
+    patch: Partial<Omit<McpServerDraft, 'key'>>,
+  ) => {
+    setExtensionError(null)
+    setMcpServers((prev) =>
+      prev.map((item) => (item.key === key ? { ...item, ...patch } : item)),
+    )
+  }
+
+  const handleRemoveMcpServer = (key: string) => {
+    setExtensionError(null)
+    setMcpServers((prev) => prev.filter((item) => item.key !== key))
+    setMcpTestResults((prev) => {
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+  }
+
+  const handleTestMcpServer = async (draft: McpServerDraft) => {
+    setMcpTesting((prev) => ({ ...prev, [draft.key]: true }))
+    setMcpTestResults((prev) => ({ ...prev, [draft.key]: undefined }))
+    try {
+      const result = await window.api.testMcpServer(toMcpServerConfig(draft))
+      setMcpTestResults((prev) => ({ ...prev, [draft.key]: result }))
+    } catch {
+      setMcpTestResults((prev) => ({
+        ...prev,
+        [draft.key]: {
+          id: draft.id,
+          name: draft.name || draft.id,
+          ok: false,
+          toolCount: 0,
+          error: '测试 MCP 连接失败',
+        },
+      }))
+    } finally {
+      setMcpTesting((prev) => ({ ...prev, [draft.key]: false }))
     }
-    if (apiKey.trim()) update.apiKey = apiKey.trim()
+  }
+
+  const handleSave = async () => {
+    setExtensionError(null)
+    const validatedMcpServers: McpServerConfig[] = []
+    const seenIds = new Set<string>()
+    for (const draft of mcpServers) {
+      const config = toMcpServerConfig(draft)
+      if (!MCP_ID_PATTERN.test(config.id)) {
+        setExtensionError('MCP 服务 ID 仅支持字母、数字、下划线和连字符（1-32 字符）。')
+        return
+      }
+      const lowerId = config.id.toLowerCase()
+      if (seenIds.has(lowerId)) {
+        setExtensionError(`MCP 服务 ID「${config.id}」重复，请修改后重试。`)
+        return
+      }
+      seenIds.add(lowerId)
+      if (!config.command) {
+        setExtensionError(`MCP 服务「${config.id}」的启动命令不能为空。`)
+        return
+      }
+      if (config.args.length > 32) {
+        setExtensionError(`MCP 服务「${config.id}」参数数量超过 32 个上限。`)
+        return
+      }
+      validatedMcpServers.push(config)
+    }
+
+    const update: SettingsUpdate = {
+      ...modelUpdate, focusMode, characterName, memoryEnabled,
+      embeddingEnabled, embeddingModel, embeddingBaseURL, vectorWeight,
+      clearTavilyApiKey, clearEmbeddingApiKey,
+      ttsEnabled,
+      ttsBaseURL: ttsBaseURL.trim(),
+      ttsModel: ttsModel.trim() || 'tts-1',
+      ttsVoice: ttsVoice.trim() || 'alloy',
+      clearTtsApiKey,
+      sttEnabled,
+      sttBaseURL: sttBaseURL.trim(),
+      sttModel: sttModel.trim() || 'whisper-1',
+      clearSttApiKey,
+      workspaceContextEnabled,
+      enabledSkillIds,
+      mcpServers: validatedMcpServers,
+    }
     if (tavilyApiKey.trim()) update.tavilyApiKey = tavilyApiKey.trim()
     if (embeddingApiKey.trim()) {
       update.embeddingApiKey = embeddingApiKey.trim()
     }
+    if (ttsApiKey.trim()) update.ttsApiKey = ttsApiKey.trim()
+    if (sttApiKey.trim()) update.sttApiKey = sttApiKey.trim()
 
     const result = await window.api.setSettings(update)
-    setHasApiKey(result.hasApiKey)
     setHasTavilyApiKey(result.hasTavilyApiKey)
     setHasEmbeddingApiKey(result.hasEmbeddingApiKey)
+    setHasTtsApiKey(result.hasTtsApiKey)
+    setHasSttApiKey(result.hasSttApiKey)
     setSecurityError(result.securityError)
+    setSettingsView(result)
     if (result.securityError) return
 
-    setApiKey('')
     setTavilyApiKey('')
     setEmbeddingApiKey('')
-    setClearApiKey(false)
+    setTtsApiKey('')
+    setSttApiKey('')
     setClearTavilyApiKey(false)
     setClearEmbeddingApiKey(false)
-    // 同步内存中的角色名，标题栏/铭牌立即生效（无需重启）
-    useChatStore.setState({ characterName })
+    setClearTtsApiKey(false)
+    setClearSttApiKey(false)
+    // 同步内存中的角色名、专注模式与语音开关，界面立即生效（无需重启）
+    useChatStore.setState({ characterName, focusMode, ttsEnabled, sttEnabled })
     setSaved(true)
     setTimeout(() => setSaved(false), 2000)
   }
@@ -162,28 +401,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
               </p>
             </div>
           )}
-          <InputField
-            label="API 地址" value={baseURL} onChange={setBaseURL}
-            placeholder="https://api.deepseek.com/v1" hint="API 服务端点，兼容 OpenAI 格式即可"
-          />
-          <InputField
-            label="API Key" value={apiKey}
-            onChange={(value) => {
-              setApiKey(value)
-              if (value) setClearApiKey(false)
-            }}
-            placeholder={hasApiKey ? '已安全保存；留空保持不变' : 'sk-...'}
-            type="password"
-            hint={clearApiKey
-              ? '保存后将删除已保存的 API Key'
-              : hasApiKey
-                ? '密钥由 Windows 安全存储加密；输入新值可替换'
-                : '密钥只会加密保存在本机'}
-            configured={hasApiKey}
-            clearPending={clearApiKey}
-            onClear={() => setClearApiKey((value) => !value)}
-            onTest={() => { void handleTest('chat') }} testing={testing['chat']} testResult={testResults['chat']}
-          />
+          {settingsView && <ModelSettings settings={settingsView} onChange={setModelUpdate} />}
           <InputField
             label="Tavily API Key" value={tavilyApiKey}
             onChange={(value) => {
@@ -202,14 +420,22 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
             onClear={() => setClearTavilyApiKey((value) => !value)}
             onTest={() => { void handleTest('tavily') }} testing={testing['tavily']} testResult={testResults['tavily']}
           />
-          <InputField
-            label="模型名称" value={model} onChange={setModel}
-            placeholder="deepseek-v4-pro" hint="完整的模型 ID，如 deepseek-v4-pro、deepseek-v4-flash"
-          />
-          <InputField
-            label="角色名称" value={characterName} onChange={setCharacterName}
-            placeholder="芙宁娜" hint="AI 伙伴的名字，会出现在对话和 System Prompt 中"
-          />
+          <div>
+            <p className="text-[11px] font-medium text-surface-500 dark:text-surface-400">
+              角色
+            </p>
+            <div className="mt-1 rounded-lg border border-surface-300 bg-surface-100 px-3 py-2 text-sm text-surface-700 dark:border-surface-600/50 dark:bg-surface-800 dark:text-surface-200">
+              芙宁娜
+              <span className="ml-2 text-[10px] text-surface-400">
+                固定绑定人设与 Live2D
+              </span>
+            </div>
+          </div>
+
+          <ToggleField label="专注模式" checked={focusMode} onChange={setFocusMode} />
+          <p className="text-[10px] text-surface-400 -mt-2">
+            开启后切换为简洁高效的助手语气，并暂停主动打扰，不离开当前对话。
+          </p>
 
           <div className="border-t border-surface-200 dark:border-surface-700/30 pt-1" />
 
@@ -234,7 +460,7 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
             </button>
           </div>
           <p className="text-[10px] text-surface-400 dark:text-surface-600 -mt-1">
-            提取的长期记忆以明文 JSON 保存在本机，不会自动同步到云端
+            提取的个人记忆与共同经历以明文 JSON 保存在本机，不会自动同步到云端
           </p>
 
           {/* 语义记忆 */}
@@ -305,91 +531,349 @@ const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose }) => {
             </>
           )}
 
-          <div className="border-t border-surface-200 dark:border-surface-700/30 pt-2" />
-
-          {/* === TTS 语音合成 === */}
-          <div className="flex items-center justify-between">
-            <label className="text-[11px] font-medium text-surface-500 dark:text-surface-400">
-              启用 TTS 语音合成
-            </label>
-            <button
-              type="button"
-              onClick={() => setTtsEnabled(!ttsEnabled)}
-              className={`relative w-9 h-5 rounded-full transition-colors ${
-                ttsEnabled ? 'bg-cyan-500/70' : 'bg-surface-300 dark:bg-surface-700'
-              }`}
-            >
-              <span
-                className={`absolute left-0.5 top-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
-                  ttsEnabled ? 'translate-x-4' : 'translate-x-0'
-                }`}
+          {/* 语音合成（可选 HTTP TTS） */}
+          <div className="border-t border-surface-200 dark:border-surface-700/30 pt-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-medium text-surface-600 dark:text-surface-300">
+                  语音合成（可选 HTTP TTS）
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTtsExpanded((v) => !v)}
+                  className="text-[10px] text-amber-600 dark:text-amber-400 hover:underline"
+                >
+                  {ttsExpanded ? '收起' : '配置'}
+                </button>
+              </div>
+              <ToggleField
+                label={ttsEnabled ? '已开启' : '未开启'}
+                checked={ttsEnabled}
+                onChange={(checked) => {
+                  setTtsEnabled(checked)
+                  if (checked) setTtsExpanded(true)
+                }}
               />
-            </button>
-          </div>
-          <p className="text-[10px] text-surface-400 dark:text-surface-600 -mt-1">
-            GPT-SoVITS（音质最佳）或 Genie-TTS（轻量 ONNX，模型需外置）
-          </p>
-
-          {ttsEnabled && (
-            <>
-              <div className="flex gap-1 p-0.5 rounded-lg bg-surface-100 dark:bg-surface-800 border border-surface-300 dark:border-surface-600/30">
-                <button type="button" onClick={() => setTtsEngine('gpt-sovits')}
-                  className={`flex-1 py-1.5 rounded-md text-[11px] font-medium transition-all ${ttsEngine === 'gpt-sovits' ? 'bg-white dark:bg-surface-700 text-surface-900 dark:text-white shadow-sm' : 'text-surface-500 dark:text-surface-400'}`}>
-                  GPT-SoVITS
-                </button>
-                <button type="button" onClick={() => setTtsEngine('genie')}
-                  className={`flex-1 py-1.5 rounded-md text-[11px] font-medium transition-all ${ttsEngine === 'genie' ? 'bg-white dark:bg-surface-700 text-surface-900 dark:text-white shadow-sm' : 'text-surface-500 dark:text-surface-400'}`}>
-                  Genie-TTS
-                </button>
-              </div>
-
-              {ttsEngine === 'gpt-sovits' ? (
-                <>
-                  <InputField label="整合包路径" value={gptSovitsWorkPath} onChange={setGptSovitsWorkPath}
-                    placeholder="D:\gpt-sovits\src" hint="含 runtime/python.exe + api_v2.py，需自行部署" />
-                  <InputField label="GPT 模型" value={gptModelPath} onChange={setGptModelPath}
-                    placeholder="GPT_SoVITS/pretrained_models/xxx.ckpt" hint="T2S 权重 .ckpt" />
-                  <InputField label="SoVITS 模型" value={sovitsModelPath} onChange={setSovitsModelPath}
-                    placeholder="GPT_SoVITS/pretrained_models/xxx.pth" hint="VITS 权重 .pth" />
-                  <InputField label="合成语言" value={textLang} onChange={setTextLang}
-                    placeholder="zh" hint="zh | en | ja" />
-                  <InputField label="参考音频" value={refAudioPath} onChange={setRefAudioPath}
-                    placeholder="留空使用内置参考音频" hint="留空则自动使用应用自带的参考音频" />
-                  <InputField label="参考文本" value={promptText} onChange={setPromptText}
-                    placeholder="参考音频对应文字" hint="与参考音频内容一致" />
-                  <InputField label="参考语言" value={promptLang} onChange={setPromptLang}
-                    placeholder="zh" hint="zh | en | ja" />
-                </>
-              ) : (
-                <>
-                  <InputField label="整合包路径" value={genieTtsWorkPath} onChange={setGenieTtsWorkPath}
-                    placeholder="留空使用系统 Python" hint="含 runtime/python.exe，留空则用系统 python" />
-                  <InputField label="ONNX 模型目录" value={onnxModelDir} onChange={setOnnxModelDir}
-                    placeholder="请选择外置 ONNX 模型目录" hint="模型不随安装包分发，需自行准备并填写目录" />
-                  <InputField label="参考音频" value={refAudioPath} onChange={setRefAudioPath}
-                    placeholder="留空使用内置参考音频" hint="留空则自动使用应用自带的芙宁娜参考音频" />
-                  <InputField label="参考文本" value={promptText} onChange={setPromptText}
-                    placeholder="参考音频对应文字" hint="与参考音频内容一致" />
-                  <InputField label="参考语言" value={promptLang} onChange={setPromptLang}
-                    placeholder="zh" hint="zh | en | ja" />
-                </>
-              )}
-              <div>
-                <label className="block text-[11px] font-medium text-surface-500 dark:text-surface-400 mb-1">
-                  语速 <span className="text-cyan-500 ml-1">{speedFactor.toFixed(2)}</span>
-                </label>
-                <input
-                  type="range" min="0.5" max="2.0" step="0.05" value={speedFactor}
-                  onChange={(e) => setSpeedFactor(parseFloat(e.target.value))}
-                  className="w-full h-1.5 rounded-full appearance-none bg-surface-200 dark:bg-surface-700 accent-cyan-500 cursor-pointer"
+            </div>
+            <p className="text-[10px] text-surface-400 dark:text-surface-500">
+              仅在开启并主动触发时调用配置的 HTTP 接口。
+            </p>
+            {ttsExpanded && (
+              <div className="space-y-3 pt-1">
+                <InputField
+                  label="TTS 接口地址"
+                  value={ttsBaseURL}
+                  onChange={setTtsBaseURL}
+                  placeholder="留空则跟随当前 OpenAI/自定义端点"
+                  hint="OpenAI 兼容 /audio/speech 接口根地址"
                 />
-                <div className="flex justify-between mt-0.5">
-                  <span className="text-[9px] text-surface-400 dark:text-surface-600">慢 0.5</span>
-                  <span className="text-[9px] text-surface-400 dark:text-surface-600">快 2.0</span>
+                <div className="grid grid-cols-2 gap-2">
+                  <InputField
+                    label="TTS 模型"
+                    value={ttsModel}
+                    onChange={setTtsModel}
+                    placeholder="tts-1"
+                    hint="默认 tts-1"
+                  />
+                  <InputField
+                    label="TTS 音色"
+                    value={ttsVoice}
+                    onChange={setTtsVoice}
+                    placeholder="alloy"
+                    hint="默认 alloy"
+                  />
                 </div>
+                <InputField
+                  label="TTS API Key"
+                  value={ttsApiKey}
+                  onChange={(value) => {
+                    setTtsApiKey(value)
+                    if (value) setClearTtsApiKey(false)
+                  }}
+                  placeholder={hasTtsApiKey ? '已安全保存；留空保持不变' : '留空则跟随当前主 API Key'}
+                  type="password"
+                  hint={
+                    clearTtsApiKey
+                      ? '保存后将删除独立 TTS API Key'
+                      : hasTtsApiKey
+                        ? '密钥已由 Windows 安全存储加密；输入新值可替换'
+                        : '可选；留空时跟随当前 OpenAI / 自定义主密钥'
+                  }
+                  configured={hasTtsApiKey}
+                  clearPending={clearTtsApiKey}
+                  onClear={() => setClearTtsApiKey((value) => !value)}
+                  onTest={() => { void handleTest('tts') }}
+                  testing={testing['tts']}
+                  testResult={testResults['tts']}
+                />
               </div>
-            </>
-          )}
+            )}
+          </div>
+
+          {/* 语音输入（可选按住说话 STT） */}
+          <div className="border-t border-surface-200 dark:border-surface-700/30 pt-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-medium text-surface-600 dark:text-surface-300">
+                  语音输入（可选按住说话 STT）
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSttExpanded((v) => !v)}
+                  className="text-[10px] text-amber-600 dark:text-amber-400 hover:underline"
+                >
+                  {sttExpanded ? '收起' : '配置'}
+                </button>
+              </div>
+              <ToggleField
+                label={sttEnabled ? '已开启' : '未开启'}
+                checked={sttEnabled}
+                onChange={(checked) => {
+                  setSttEnabled(checked)
+                  if (checked) setSttExpanded(true)
+                }}
+              />
+            </div>
+            <p className="text-[10px] text-surface-400 dark:text-surface-500">
+              仅在开启并主动触发时调用配置的 HTTP 接口。
+            </p>
+            {sttExpanded && (
+              <div className="space-y-3 pt-1">
+                <InputField
+                  label="STT 接口地址"
+                  value={sttBaseURL}
+                  onChange={setSttBaseURL}
+                  placeholder="留空则跟随当前 OpenAI/自定义端点"
+                  hint="OpenAI 兼容 /audio/transcriptions 接口根地址"
+                />
+                <InputField
+                  label="STT 模型"
+                  value={sttModel}
+                  onChange={setSttModel}
+                  placeholder="whisper-1"
+                  hint="默认 whisper-1"
+                />
+                <InputField
+                  label="STT API Key"
+                  value={sttApiKey}
+                  onChange={(value) => {
+                    setSttApiKey(value)
+                    if (value) setClearSttApiKey(false)
+                  }}
+                  placeholder={hasSttApiKey ? '已安全保存；留空保持不变' : '留空则跟随当前主 API Key'}
+                  type="password"
+                  hint={
+                    clearSttApiKey
+                      ? '保存后将删除独立 STT API Key'
+                      : hasSttApiKey
+                        ? '密钥已由 Windows 安全存储加密；输入新值可替换'
+                        : '可选；留空时跟随当前 OpenAI / 自定义主密钥'
+                  }
+                  configured={hasSttApiKey}
+                  clearPending={clearSttApiKey}
+                  onClear={() => setClearSttApiKey((value) => !value)}
+                  onTest={() => { void handleTest('stt') }}
+                  testing={testing['stt']}
+                  testResult={testResults['stt']}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* 扩展与工作区上下文 */}
+          <div className="border-t border-surface-200 dark:border-surface-700/30 pt-3 space-y-3">
+            <p className="text-[11px] font-medium text-surface-600 dark:text-surface-300">
+              扩展与工作区上下文
+            </p>
+
+            <ToggleField
+              label="读取工作区上下文（AGENTS.md / .furina.md）"
+              checked={workspaceContextEnabled}
+              onChange={setWorkspaceContextEnabled}
+            />
+            <p className="text-[10px] text-surface-400 dark:text-surface-500 -mt-1">
+              绑定工作区后，仅以纯文本指令读取根目录说明文件，不自动执行项目脚本或未知扩展。
+            </p>
+
+            {/* 本地 Skills */}
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-surface-500 dark:text-surface-400">
+                  本地 Skills（仅加载显式勾选的纯文本指令）
+                </span>
+                {skillsLoading && (
+                  <span className="text-[10px] text-surface-400">扫描中...</span>
+                )}
+              </div>
+              {availableSkills.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-surface-300 dark:border-surface-700 px-3 py-2 text-[10px] text-surface-400 dark:text-surface-500">
+                  未发现本地技能。可将技能说明放入 &lt;userData&gt;/ai-companion/skills/&lt;id&gt;/SKILL.md 后重新打开设置勾选启用。
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {availableSkills.map((skill) => {
+                    const checked = enabledSkillIds.includes(skill.id)
+                    return (
+                      <label
+                        key={skill.id}
+                        className="flex items-start gap-2 rounded-lg border border-surface-200 dark:border-surface-700/60 bg-surface-50 dark:bg-surface-800/40 px-2.5 py-2 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => handleToggleSkill(skill.id)}
+                          className="mt-0.5 accent-amber-500"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-medium text-surface-800 dark:text-surface-200 truncate">
+                              {skill.name}
+                            </span>
+                            <span className="font-mono text-[10px] text-surface-400">
+                              {skill.id}
+                            </span>
+                          </div>
+                          {skill.description && (
+                            <p className="text-[10px] text-surface-500 dark:text-surface-400 line-clamp-2">
+                              {skill.description}
+                            </p>
+                          )}
+                        </div>
+                      </label>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* 本地 MCP 工具 */}
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-surface-500 dark:text-surface-400">
+                  本地 MCP 工具（stdio，需显式启用且每次调用确认）
+                </span>
+                <button
+                  type="button"
+                  onClick={handleAddMcpServer}
+                  disabled={mcpServers.length >= 16}
+                  className="px-2 py-1 rounded-md text-[10px] font-medium border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 disabled:opacity-50 transition-colors"
+                >
+                  + 添加服务
+                </button>
+              </div>
+
+              {extensionError && (
+                <p className="rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[10px] text-red-500 dark:text-red-400">
+                  {extensionError}
+                </p>
+              )}
+
+              {mcpServers.length === 0 ? (
+                <p className="text-[10px] text-surface-400 dark:text-surface-500">
+                  尚未配置本地 stdio MCP 服务。启用后仅在每轮需要时拉起，并在退出本轮时自动清理子进程。
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {mcpServers.map((server) => {
+                    const testResult = mcpTestResults[server.key]
+                    const isTesting = Boolean(mcpTesting[server.key])
+                    return (
+                      <div
+                        key={server.key}
+                        className="rounded-lg border border-surface-200 dark:border-surface-700/60 bg-surface-50 dark:bg-surface-800/40 p-2.5 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <ToggleField
+                            label={server.enabled ? '已启用' : '未启用'}
+                            checked={server.enabled}
+                            onChange={(checked) =>
+                              handleUpdateMcpServer(server.key, { enabled: checked })
+                            }
+                          />
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => { void handleTestMcpServer(server) }}
+                              disabled={isTesting}
+                              className="px-2 py-1 rounded text-[10px] font-medium border border-surface-300 dark:border-surface-600/40 text-surface-600 dark:text-surface-300 hover:bg-surface-200 dark:hover:bg-surface-700 disabled:opacity-50"
+                            >
+                              {isTesting ? '测试中...' : '测试'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveMcpServer(server.key)}
+                              className="px-2 py-1 rounded text-[10px] font-medium border border-red-500/20 bg-red-500/5 text-red-500 hover:bg-red-500/10"
+                            >
+                              移除
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={server.id}
+                            onChange={(e) =>
+                              handleUpdateMcpServer(server.key, { id: e.target.value })
+                            }
+                            placeholder="服务 ID (如 fs)"
+                            spellCheck={false}
+                            className="px-2.5 py-1.5 rounded text-xs bg-white dark:bg-surface-900 border border-surface-300 dark:border-surface-600/50 text-surface-900 dark:text-white"
+                          />
+                          <input
+                            type="text"
+                            value={server.name}
+                            onChange={(e) =>
+                              handleUpdateMcpServer(server.key, { name: e.target.value })
+                            }
+                            placeholder="显示名称"
+                            spellCheck={false}
+                            className="px-2.5 py-1.5 rounded text-xs bg-white dark:bg-surface-900 border border-surface-300 dark:border-surface-600/50 text-surface-900 dark:text-white"
+                          />
+                        </div>
+
+                        <input
+                          type="text"
+                          value={server.command}
+                          onChange={(e) =>
+                            handleUpdateMcpServer(server.key, { command: e.target.value })
+                          }
+                          placeholder="启动命令（如 npx 或 node）"
+                          spellCheck={false}
+                          className="w-full px-2.5 py-1.5 rounded text-xs bg-white dark:bg-surface-900 border border-surface-300 dark:border-surface-600/50 text-surface-900 dark:text-white"
+                        />
+
+                        <input
+                          type="text"
+                          value={server.argsText}
+                          onChange={(e) =>
+                            handleUpdateMcpServer(server.key, { argsText: e.target.value })
+                          }
+                          placeholder="命令参数（空格分隔，含空格请加引号）"
+                          spellCheck={false}
+                          className="w-full px-2.5 py-1.5 rounded text-xs bg-white dark:bg-surface-900 border border-surface-300 dark:border-surface-600/50 text-surface-900 dark:text-white"
+                        />
+
+                        {testResult && (
+                          <p
+                            className={`text-[10px] ${
+                              testResult.ok
+                                ? 'text-emerald-500 dark:text-emerald-400'
+                                : 'text-red-500 dark:text-red-400'
+                            }`}
+                          >
+                            {testResult.ok
+                              ? `✓ 连接成功，发现 ${testResult.toolCount} 个工具`
+                              : `✗ ${testResult.error || '连接失败'}`}
+                          </p>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
 
         {/* Footer */}
@@ -482,6 +966,31 @@ const InputField: React.FC<{
       </p>
     )}
     {!testResult && <p className="mt-1 text-[10px] text-surface-400 dark:text-surface-600">{hint}</p>}
+  </div>
+)
+
+const ToggleField: React.FC<{
+  label: string
+  checked: boolean
+  onChange: (value: boolean) => void
+}> = ({ label, checked, onChange }) => (
+  <div className="flex items-center justify-between gap-3">
+    <label className="text-[11px] text-surface-500 dark:text-surface-400">
+      {label}
+    </label>
+    <button
+      type="button"
+      onClick={() => onChange(!checked)}
+      className={`relative h-5 w-9 rounded-full transition-colors ${
+        checked
+          ? 'bg-cyan-500/70'
+          : 'bg-surface-300 dark:bg-surface-700'
+      }`}
+    >
+      <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+        checked ? 'translate-x-4' : 'translate-x-0'
+      }`} />
+    </button>
   </div>
 )
 

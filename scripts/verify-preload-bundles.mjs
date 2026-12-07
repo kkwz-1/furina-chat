@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 const preloadFiles = [
   resolve('out/preload/index.js'),
   resolve('out/preload/mascot.js'),
+  resolve('out/preload/quickbar.js'),
 ]
 
 for (const file of preloadFiles) {

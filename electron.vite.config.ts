@@ -7,9 +7,11 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: {
       outDir: 'out/main',
+      target: 'node22',
       rollupOptions: {
+        output: { format: 'es', entryFileNames: '[name].mjs', chunkFileNames: '[name]-[hash].mjs' },
         input: {
-          index: resolve(__dirname, 'src/main/index.ts')
+          index: resolve(__dirname, 'src/main/bootstrap.ts')
         }
       }
     }
@@ -21,7 +23,8 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: resolve(__dirname, 'src/preload/index.ts'),
-          mascot: resolve(__dirname, 'src/preload/mascot.ts')
+          mascot: resolve(__dirname, 'src/preload/mascot.ts'),
+          quickbar: resolve(__dirname, 'src/preload/quickbar.ts'),
         }
       }
     }
@@ -34,6 +37,7 @@ export default defineConfig({
         input: {
           index: resolve(__dirname, 'src/renderer/index.html'),
           mascot: resolve(__dirname, 'src/renderer/mascot.html'),
+          quickbar: resolve(__dirname, 'src/renderer/quickbar.html'),
         }
       }
     },

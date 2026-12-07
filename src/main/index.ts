@@ -1,34 +1,30 @@
 import {
   app,
   BrowserWindow,
+  globalShortcut,
   Menu,
   nativeImage,
   screen,
   shell,
   Tray,
 } from 'electron'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+const __dirname = dirname(fileURLToPath(import.meta.url))
 import {
   getMainWindow,
   getMascotWindow,
+  getQuickBarWindow,
   registerAllIpc,
   setMainWindow,
   setMascotWindow,
+  setQuickBarWindow,
 } from './ipc'
 import { registerMascotIpc } from './ipc/mascot.ipc'
-import {
-  startGenieServer,
-  stopGenieServer,
-} from './ai/genie-tts'
-import {
-  startGptSovitsServer,
-  stopGptSovitsServer,
-} from './ai/gpt-sovits-tts'
-import { loadSettings } from './storage/settings'
 import { configureSingleInstance } from './windows/single-instance'
+import { isTrustedAudioMediaRequest } from './security/microphone'
 
 const isDev = !app.isPackaged
-const SHUTDOWN_TIMEOUT_MS = 2_000
 
 export type DesktopShutdownHook = () => void | Promise<void>
 
@@ -53,6 +49,7 @@ export function setDesktopShutdownHook(hook: DesktopShutdownHook): void {
 function showMainWindow(): void {
   const main = getMainWindow()
   if (!main) return
+  if (process.argv.includes('--smoke-test')) return
   if (main.isMinimized()) main.restore()
   main.show()
   main.focus()
@@ -60,6 +57,7 @@ function showMainWindow(): void {
 
 function createMainWindow(): BrowserWindow {
   const main = new BrowserWindow({
+    show: !process.argv.includes('--smoke-test'),
     width: 1000,
     height: 680,
     minWidth: 800,
@@ -77,6 +75,7 @@ function createMainWindow(): BrowserWindow {
   })
   setMainWindow(main)
   main.center()
+  configureMicrophonePermissions(main)
 
   main.webContents.setWindowOpenHandler(({ url: rawUrl }) => {
     try {
@@ -105,6 +104,35 @@ function createMainWindow(): BrowserWindow {
     void main.loadFile(join(__dirname, '../renderer/index.html'))
   }
   return main
+}
+
+function configureMicrophonePermissions(main: BrowserWindow): void {
+  const appSession = main.webContents.session
+  appSession.setPermissionCheckHandler(
+    (webContents, permission, _origin, details) =>
+      isTrustedAudioMediaRequest({
+        trustedSender: webContents === main.webContents,
+        permission,
+        isMainFrame: details.isMainFrame,
+        mediaTypes: details.mediaType ? [details.mediaType] : [],
+      }),
+  )
+  appSession.setPermissionRequestHandler(
+    (webContents, permission, callback, details) => {
+      const mediaTypes =
+        'mediaTypes' in details && Array.isArray(details.mediaTypes)
+          ? details.mediaTypes
+          : []
+      callback(
+        isTrustedAudioMediaRequest({
+          trustedSender: webContents === main.webContents,
+          permission,
+          isMainFrame: details.isMainFrame,
+          mediaTypes,
+        }),
+      )
+    },
+  )
 }
 
 function createMascotWindow(): BrowserWindow {
@@ -159,6 +187,59 @@ function createMascotWindow(): BrowserWindow {
   return mascot
 }
 
+function createQuickBarWindow(): BrowserWindow {
+  const workArea = screen.getPrimaryDisplay().workArea
+  const width = 560
+  const height = 220
+
+  const quickbar = new BrowserWindow({
+    show: false,
+    width,
+    height,
+    minWidth: 420,
+    minHeight: 160,
+    x: Math.round(workArea.x + (workArea.width - width) / 2),
+    y: Math.round(workArea.y + Math.max(40, workArea.height * 0.2)),
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    resizable: false,
+    hasShadow: false,
+    skipTaskbar: true,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: join(__dirname, '../preload/quickbar.js'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+    },
+  })
+  setQuickBarWindow(quickbar)
+
+  quickbar.on('blur', () => {
+    if (shutdownComplete || quickbar.isDestroyed()) return
+    quickbar.hide()
+  })
+  quickbar.on('close', (event) => {
+    if (shutdownComplete) return
+    event.preventDefault()
+    quickbar.hide()
+  })
+  quickbar.on('closed', () => {
+    if (getQuickBarWindow() === quickbar) setQuickBarWindow(null)
+  })
+
+  if (isDev && process.env['ELECTRON_RENDERER_URL']) {
+    const baseUrl =
+      process.env['ELECTRON_RENDERER_URL'].replace(/\/?$/, '/')
+    void quickbar.loadURL(`${baseUrl}quickbar.html`)
+  } else {
+    void quickbar.loadFile(join(__dirname, '../renderer/quickbar.html'))
+  }
+  return quickbar
+}
+
 function createTray(): void {
   if (tray) return
 
@@ -178,8 +259,10 @@ function createTray(): void {
       {
         label: '显示/隐藏桌宠',
         click: () => {
-          const mascot = getMascotWindow()
+          const existing = getMascotWindow()
+          const mascot = existing ?? ensureMascotWindow()
           if (!mascot) return
+          if (!existing) { mascot.show(); return }
           if (mascot.isVisible()) mascot.hide()
           else mascot.show()
         },
@@ -201,54 +284,42 @@ async function requestQuit(): Promise<void> {
   shutdownStarted = true
 
   try {
-    await Promise.race([
-      Promise.resolve().then(() => shutdownHook()),
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, SHUTDOWN_TIMEOUT_MS)
-      }),
-    ])
+    await shutdownHook()
   } catch (error) {
     console.warn('[Desktop] Shutdown hook failed:', error)
   }
 
-  stopGptSovitsServer(true)
-  stopGenieServer(true)
   shutdownComplete = true
   app.quit()
 }
 
-function startOptionalTts(): void {
-  const settings = loadSettings()
-  if (!settings.ttsEnabled) return
-
-  try {
-    if (settings.ttsEngine === 'gpt-sovits') {
-      startGptSovitsServer(settings)
-    } else {
-      startGenieServer(settings)
-    }
-  } catch (error) {
-    console.warn('[TTS] Auto-start failed:', error)
-  }
-}
-
 if (ownsSingleInstance) {
   void app.whenReady().then(() => {
-    const mascot = createMascotWindow()
     const main = createMainWindow()
     createTray()
 
     if (!ipcRegistered) {
-      const runtime = registerAllIpc(main, mascot)
+      const runtime = registerAllIpc(
+        main,
+        null,
+        ensureMascotWindow,
+        ensureQuickBarWindow,
+        showMainWindow,
+      )
       setDesktopShutdownHook(() => runtime.shutdown())
-      registerMascotIpc(getMascotWindow)
+      registerMascotIpc(getMascotWindow, {
+        onOpenQuickBar: toggleQuickBarWindow,
+      })
       ipcRegistered = true
     }
 
-    startOptionalTts()
+    try {
+      globalShortcut.register('Alt+Space', toggleQuickBarWindow)
+    } catch (error) {
+      console.warn('[Desktop] Failed to register Alt+Space shortcut:', error)
+    }
 
     app.on('activate', () => {
-      if (!getMascotWindow()) createMascotWindow()
       if (!getMainWindow()) createMainWindow()
       showMainWindow()
     })
@@ -266,8 +337,30 @@ app.on('before-quit', (event) => {
 })
 
 app.on('will-quit', () => {
+  globalShortcut.unregisterAll()
   tray?.destroy()
   tray = null
   setMainWindow(null)
   setMascotWindow(null)
+  setQuickBarWindow(null)
 })
+
+function ensureMascotWindow(): BrowserWindow | null {
+  return getMascotWindow() ?? createMascotWindow()
+}
+
+function ensureQuickBarWindow(): BrowserWindow | null {
+  return getQuickBarWindow() ?? createQuickBarWindow()
+}
+
+function toggleQuickBarWindow(): void {
+  const existing = getQuickBarWindow()
+  const quickbar = existing ?? ensureQuickBarWindow()
+  if (!quickbar || quickbar.isDestroyed()) return
+  if (!existing || !quickbar.isVisible()) {
+    quickbar.show()
+    quickbar.focus()
+    return
+  }
+  quickbar.hide()
+}

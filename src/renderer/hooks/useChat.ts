@@ -1,50 +1,18 @@
 import { useCallback, useEffect } from 'react'
 import type { ConversationUpdate } from '../../shared/conversation'
 import { useChatStore } from '../store/chatStore'
-import {
-  isAcceptedConversationUpdate,
-} from '../store/webpageAuthorization'
+
+export interface SendMessageOptions {
+  origin?: 'text' | 'voice'
+  snapshotToken?: string
+}
 
 export function useChat() {
   useEffect(() => {
     let disposed = false
-    const expressionTimers = new Set<ReturnType<typeof setTimeout>>()
 
     const applyUpdate = (update: ConversationUpdate): void => {
-      const store = useChatStore.getState()
-      const previousConversation = store.conversation
-      const previousRunId = previousConversation.snapshot.run?.runId
-      store.applyConversationUpdate(update)
-      const canonical = useChatStore.getState()
-      if (
-        !isAcceptedConversationUpdate(
-          previousConversation,
-          canonical.conversation,
-          update,
-        )
-      ) {
-        return
-      }
-      const acceptedSnapshot = canonical.conversation.snapshot
-
-      if (
-        acceptedSnapshot.run === null
-        && previousRunId
-        && !acceptedSnapshot.failure
-      ) {
-        const terminalRevision = acceptedSnapshot.revision
-        const timer = setTimeout(() => {
-          expressionTimers.delete(timer)
-          const current = useChatStore.getState()
-          if (
-            !current.isStreaming
-            && current.conversation.snapshot.revision === terminalRevision
-          ) {
-            current.setExpression('idle')
-          }
-        }, 2_000)
-        expressionTimers.add(timer)
-      }
+      useChatStore.getState().applyConversationUpdate(update)
     }
 
     const unsubscribe = window.api.onConversationUpdate(applyUpdate)
@@ -52,21 +20,34 @@ export function useChat() {
       if (disposed) return
       useChatStore.getState().applyConversationSnapshot(snapshot)
     })
+    void window.api
+      .getSettings()
+      .then((settings) => {
+        if (disposed) return
+        useChatStore.setState({
+          ttsEnabled: Boolean(settings.ttsEnabled),
+          sttEnabled: Boolean(settings.sttEnabled),
+        })
+      })
+      .catch(() => {
+        // Ignore initial settings sync errors here; App/SettingsDialog also handle errors.
+      })
 
     return () => {
       disposed = true
       unsubscribe()
-      for (const timer of expressionTimers) clearTimeout(timer)
-      expressionTimers.clear()
     }
   }, [])
 
-  const sendMessage = useCallback(async (text: string) => {
-    const trimmed = text.trim()
-    if (!trimmed || useChatStore.getState().isStreaming) return
-    const result = await window.api.send(trimmed)
-    useChatStore.getState().applyConversationResult(result)
-  }, [])
+  const sendMessage = useCallback(
+    async (text: string, options?: SendMessageOptions) => {
+      const trimmed = text.trim()
+      if (!trimmed || useChatStore.getState().isStreaming) return
+      const result = await window.api.send(trimmed, options)
+      useChatStore.getState().applyConversationResult(result)
+    },
+    [],
+  )
 
   const cancelMessage = useCallback(async () => {
     const result = await window.api.cancel()
@@ -80,5 +61,10 @@ export function useChat() {
     isStreaming: useChatStore((state) => state.isStreaming),
     status: useChatStore((state) => state.status),
     failure: useChatStore((state) => state.failure),
+    sttEnabled: useChatStore((state) => state.sttEnabled),
+    speechSttState: useChatStore((state) => state.speechSttState),
+    startStt: useChatStore((state) => state.startStt),
+    stopStt: useChatStore((state) => state.stopStt),
+    toggleStt: useChatStore((state) => state.toggleStt),
   }
 }

@@ -2,6 +2,8 @@
 export interface Message {
   id: string
   role: 'user' | 'assistant' | 'system' | 'tool'
+  /** How this character turn entered the companion. Missing means legacy text. */
+  origin?: 'text' | 'voice' | 'proactive'
   content: string
   timestamp: number
   toolCalls?: ToolCall[]
@@ -12,8 +14,11 @@ export interface Message {
 export interface ToolCall {
   id: string
   name: string
-  arguments: Record<string, string>
+  arguments: Record<string, unknown>
   result?: string
+  diff?: string
+  exitCode?: number
+  durationMs?: number
   status: 'pending' | 'running' | 'done' | 'error'
 }
 
@@ -30,8 +35,39 @@ export type Expression =
 // ===== AI 状态 =====
 export type AIStatus = 'idle' | 'sending' | 'streaming' | 'tool_calling' | 'error'
 
+export interface McpServerConfig {
+  id: string
+  name: string
+  command: string
+  args: string[]
+  enabled: boolean
+}
+
+export interface McpServerStatus {
+  id: string
+  name: string
+  ok: boolean
+  toolCount: number
+  error?: string
+}
+
+export interface LocalSkillSummary {
+  id: string
+  name: string
+  description: string
+  path: string
+}
+
 // ===== 设置 =====
 export interface AppSettings {
+  provider: 'custom' | 'openai' | 'anthropic' | 'google'
+  openaiModel: string
+  anthropicModel: string
+  geminiModel: string
+  openaiApiKey?: string
+  anthropicApiKey?: string
+  geminiApiKey?: string
+  focusMode: boolean
   apiKey: string
   tavilyApiKey: string
   characterName: string
@@ -45,25 +81,35 @@ export interface AppSettings {
   vectorWeight: number
   // 主题
   theme: 'light' | 'dark'
-  // TTS 语音合成
+  // 自定义模型能力
+  customSupportsVision: boolean
+  customContextWindow: number
+  // HTTP 语音合成（TTS）
   ttsEnabled: boolean
-  ttsEngine: 'gpt-sovits' | 'genie'  // TTS 引擎
-  // GPT-SoVITS
-  gptSovitsWorkPath: string  // GPT-SoVITS 整合包根目录
-  gptModelPath: string       // GPT 权重 .ckpt
-  sovitsModelPath: string    // SoVITS 权重 .pth
-  textLang: string           // 合成文本语言
-  // Genie-TTS ONNX
-  genieTtsWorkPath: string
-  onnxModelDir: string
-  // 通用
-  refAudioPath: string
-  promptText: string
-  promptLang: string
-  speedFactor: number
+  ttsBaseURL: string
+  ttsModel: string
+  ttsVoice: string
+  ttsApiKey: string
+  // HTTP 语音识别（STT）
+  sttEnabled: boolean
+  sttBaseURL: string
+  sttModel: string
+  sttApiKey: string
+  // 扩展与工作区上下文
+  workspaceContextEnabled: boolean
+  enabledSkillIds: string[]
+  mcpServers: McpServerConfig[]
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  provider: 'custom',
+  openaiModel: '',
+  anthropicModel: '',
+  geminiModel: '',
+  openaiApiKey: '',
+  anthropicApiKey: '',
+  geminiApiKey: '',
+  focusMode: false,
   apiKey: '',
   tavilyApiKey: '',
   characterName: '芙宁娜',
@@ -75,61 +121,36 @@ export const DEFAULT_SETTINGS: AppSettings = {
   embeddingBaseURL: '',
   vectorWeight: 0.7,
   theme: 'dark',
-  ttsEnabled: false,            // 默认关闭，用户按需开启
-  ttsEngine: 'gpt-sovits',
-  gptSovitsWorkPath: '',        // 由用户自行配置
-  gptModelPath: '',             // 由用户自行配置
-  sovitsModelPath: '',          // 由用户自行配置
-  textLang: 'zh',
-  genieTtsWorkPath: '',         // 留空则使用系统 Python
-  onnxModelDir: '',             // 由用户自行配置外置 ONNX 模型目录
-  refAudioPath: '',             // 留空则自动使用内置参考音频
-  promptText: '',               // 由用户自行填写
-  promptLang: 'zh',
-  speedFactor: 1.0,
-}
-
-// ===== Agent 规划 =====
-
-export interface PlanStep {
-  id: number
-  description: string
-  tool?: 'web_search' | 'fetch_webpage' | 'open_webpage' | null
-  toolQuery?: string
-  dependsOn?: number[]
-}
-
-export interface Plan {
-  goal: string
-  steps: PlanStep[]
-  expectedOutcome: string
-}
-
-export interface StepResult {
-  stepId: number
-  success: boolean
-  result: string
-  retries: number
+  customSupportsVision: false,
+  customContextWindow: 128_000,
+  ttsEnabled: false,
+  ttsBaseURL: '',
+  ttsModel: 'tts-1',
+  ttsVoice: 'alloy',
+  ttsApiKey: '',
+  sttEnabled: false,
+  sttBaseURL: '',
+  sttModel: 'whisper-1',
+  sttApiKey: '',
+  workspaceContextEnabled: true,
+  enabledSkillIds: [],
+  mcpServers: [],
 }
 
 // ===== IPC 频道 =====
 export const IPC_CHANNELS = {
+  WORKSPACE_CHOOSE: 'workspace:choose',
+  MODELS_LIST: 'models:list',
   // ConversationRuntime command/snapshot interface
   CONVERSATION_EXECUTE: 'conversation:execute',
   CONVERSATION_SNAPSHOT: 'conversation:snapshot',
   CONVERSATION_UPDATE: 'conversation:update',
 
   // Renderer -> Main (invoke)
-  CHAT_SEND: 'chat:send',
-  CHAT_CANCEL: 'chat:cancel',
-  CHAT_DELETE_MESSAGE: 'chat:delete-message',
-  CHAT_NEW_SESSION: 'chat:new-session',
   SETTINGS_GET: 'settings:get',
   SETTINGS_SET: 'settings:set',
   SETTINGS_TEST_CONNECTION: 'settings:test-connection',
   HISTORY_LIST: 'history:list',
-  HISTORY_LOAD: 'history:load',
-  HISTORY_DELETE: 'history:delete',
   MEMORY_LIST: 'memory:list',
   MEMORY_DELETE: 'memory:delete',
   MEMORY_CLEAR: 'memory:clear',
@@ -141,21 +162,42 @@ export const IPC_CHANNELS = {
   CHAT_DONE: 'chat:done',
   CHAT_ERROR: 'chat:error',
 
-  // TTS 音频
-  CHAT_AUDIO: 'chat:audio',
-  CHAT_AUDIO_DONE: 'chat:audio-done',
-  CHAT_AUDIO_RESET: 'chat:audio-reset',
-
   // 窗口控制
   WINDOW_MINIMIZE: 'window:minimize',
   WINDOW_MAXIMIZE: 'window:maximize',
   WINDOW_CLOSE: 'window:close',
 
   // 桌面精灵
-  MASCOT_CLOSE: 'mascot:close',
-  MASCOT_HIDE: 'mascot:hide',
   MASCOT_TOGGLE: 'mascot:show', // 注意：行为是 toggle（显示/隐藏切换）
   MASCOT_DRAG: 'mascot:drag',
   MASCOT_RESIZE: 'mascot:resize',
   MASCOT_INTERACTIVE: 'mascot:interactive',
+  MASCOT_OPEN_QUICKBAR: 'mascot:open-quickbar',
+  MASCOT_MOUTH_LEVEL: 'mascot:mouth-level',
+  MASCOT_STATUS_BUBBLE: 'mascot:status-bubble',
+
+  // 会话文件改动与桌面快照
+  SESSION_CHANGES_LIST: 'session:changes-list',
+  SESSION_CHANGE_REVERT: 'session:change-revert',
+  SNAPSHOT_CAPTURE: 'snapshot:capture',
+  SNAPSHOT_CLEAR: 'snapshot:clear',
+
+  // 快捷浮窗
+  QUICKBAR_TOGGLE: 'quickbar:toggle',
+  QUICKBAR_HIDE: 'quickbar:hide',
+  QUICKBAR_OPEN_MAIN: 'quickbar:open-main',
+
+  // 语音通道
+  SPEECH_AUDIO_PLAY: 'speech:audio-play',
+  SPEECH_AUDIO_RESET: 'speech:audio-reset',
+  SPEECH_PLAYBACK_STATE: 'speech:playback-state',
+  SPEECH_MOUTH_LEVEL: 'speech:mouth-level',
+  SPEECH_TRANSCRIBE: 'speech:transcribe',
+  SPEECH_STT_START: 'speech:stt-start',
+  SPEECH_STT_STOP: 'speech:stt-stop',
+  SPEECH_STT_STATE: 'speech:stt-state',
+
+  // 扩展与本地技能 / MCP
+  SKILLS_LIST: 'skills:list',
+  MCP_TEST_SERVER: 'mcp:test-server',
 } as const

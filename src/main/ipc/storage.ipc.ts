@@ -1,29 +1,40 @@
 import {
+  app,
   ipcMain,
   type BrowserWindow,
   type IpcMainInvokeEvent,
 } from 'electron'
+import { join } from 'node:path'
 import OpenAI from 'openai'
+import { APP_DATA_DIR } from '../../shared/constants'
 import type { SettingsUpdate } from '../../shared/settings'
-import { IPC_CHANNELS } from '../../shared/types'
+import { IPC_CHANNELS, type McpServerConfig } from '../../shared/types'
 import {
   loadResolvedSettings,
   loadSettingsView,
   saveSettings,
 } from '../storage/settings'
-import {
-  isValidSessionId,
-  listSessions,
-  loadSession,
-} from '../storage/history'
-import { clearAllFacts, getAllFacts, deleteFact } from '../memory'
-import { checkGenieServerHealth } from '../ai/genie-tts'
-import { checkGptSovitsHealth } from '../ai/gpt-sovits-tts'
 import { getConversationRuntime } from './chat.ipc'
+import { completeText, selectedModel } from '../agent/models'
+import {
+  HttpSpeechError,
+  SpeechConfigError,
+  resolveHttpSttConfig,
+  resolveHttpTtsConfig,
+  synthesizeHttpSpeech,
+  transcribeHttpSpeech,
+} from '../ai/http-speech'
+import { resolveEmbeddingConfig } from '../memory/embedding'
+import {
+  testMcpServerConnection,
+  validateMcpServerConfig,
+} from '../agent/mcp-client'
+import { isValidSkillId, listLocalSkills } from '../agent/skills'
 import { isTrustedMainFrameSender } from './trust'
 
 const MAX_SETTING_STRING_LENGTH = 32_768
-const MAX_PROMPT_LENGTH = 8_000
+const MAX_ENABLED_SKILL_IDS = 64
+const MAX_MCP_SERVERS = 16
 
 type MainWindowSource =
   | BrowserWindow
@@ -56,6 +67,9 @@ export function registerStorageIpc(
       const settings = {
         ...saved,
         ...supplied,
+        openaiApiKey: nonEmptyString(supplied.openaiApiKey) || saved.openaiApiKey,
+        anthropicApiKey: nonEmptyString(supplied.anthropicApiKey) || saved.anthropicApiKey,
+        geminiApiKey: nonEmptyString(supplied.geminiApiKey) || saved.geminiApiKey,
         apiKey: nonEmptyString(supplied.apiKey) || saved.apiKey,
         tavilyApiKey:
           nonEmptyString(supplied.tavilyApiKey) ||
@@ -63,26 +77,15 @@ export function registerStorageIpc(
         embeddingApiKey:
           nonEmptyString(supplied.embeddingApiKey) ||
           saved.embeddingApiKey,
+        ttsApiKey: nonEmptyString(supplied.ttsApiKey) || saved.ttsApiKey,
+        sttApiKey: nonEmptyString(supplied.sttApiKey) || saved.sttApiKey,
       }
 
       try {
         if (service === 'chat') {
-          if (!settings.apiKey) {
-            return { ok: false, message: '尚未配置 API Key' }
-          }
-
-          const client = new OpenAI({
-            apiKey: settings.apiKey,
-            baseURL: settings.baseURL,
-            timeout: 10_000,
-          })
+          if (!selectedModel(settings).key) return { ok: false, message: '尚未配置 API Key' }
           const start = Date.now()
-          await client.chat.completions.create({
-            model: settings.model,
-            messages: [{ role: 'user', content: 'hi' }],
-            max_tokens: 1,
-            temperature: 0,
-          })
+          await completeText(settings, 'Reply briefly.', 'hi', AbortSignal.timeout(15_000))
           return {
             ok: true,
             message: `连接成功 (${Date.now() - start}ms)`,
@@ -124,31 +127,27 @@ export function registerStorageIpc(
         }
 
         if (service === 'embedding') {
-          const embeddingKey =
-            settings.embeddingApiKey || settings.apiKey
-          const embeddingURL =
-            settings.embeddingBaseURL || settings.baseURL
-          if (!embeddingKey) {
+          const resolved = resolveEmbeddingConfig(settings)
+          if (!resolved) {
+            const hasKey = Boolean(
+              (settings.embeddingApiKey ?? '').trim() ||
+                (settings.provider === 'openai' && (settings.openaiApiKey ?? '').trim()) ||
+                (settings.provider === 'custom' && (settings.apiKey ?? '').trim()),
+            )
             return {
               ok: false,
-              message: '尚未配置嵌入 API Key',
-            }
-          }
-          if (!embeddingURL) {
-            return {
-              ok: false,
-              message: '尚未配置嵌入 API 地址',
+              message: hasKey ? '尚未配置嵌入 API 地址' : '尚未配置嵌入 API Key',
             }
           }
 
           const client = new OpenAI({
-            apiKey: embeddingKey,
-            baseURL: embeddingURL,
+            apiKey: resolved.apiKey,
+            baseURL: resolved.baseURL,
             timeout: 10_000,
           })
           const start = Date.now()
           await client.embeddings.create({
-            model: settings.embeddingModel,
+            model: settings.embeddingModel || 'text-embedding-3-small',
             input: '测试',
           })
           return {
@@ -157,35 +156,57 @@ export function registerStorageIpc(
           }
         }
 
-        const start = Date.now()
-        if (settings.ttsEngine === 'genie') {
-          if (await checkGenieServerHealth()) {
+        if (service === 'tts') {
+          const config = resolveHttpTtsConfig(settings, { ignoreDisabled: true })
+          if (!config) {
+            const hasKey = Boolean(
+              nonEmptyString(settings.ttsApiKey) ||
+                (settings.provider === 'openai' && nonEmptyString(settings.openaiApiKey)) ||
+                (settings.provider === 'custom' && nonEmptyString(settings.apiKey)),
+            )
             return {
-              ok: true,
-              message: `Genie-TTS 连接成功 (${Date.now() - start}ms)`,
+              ok: false,
+              message: hasKey ? '尚未配置有效的 TTS API 地址' : '尚未配置 TTS API Key',
             }
           }
-          if (await checkGptSovitsHealth()) {
-            return {
-              ok: true,
-              message: `GPT-SoVITS 连接成功 (${Date.now() - start}ms)`,
-            }
-          }
-        } else {
-          if (await checkGptSovitsHealth()) {
-            return {
-              ok: true,
-              message: `GPT-SoVITS 连接成功 (${Date.now() - start}ms)`,
-            }
-          }
-          if (await checkGenieServerHealth()) {
-            return {
-              ok: true,
-              message: `Genie-TTS 连接成功 (${Date.now() - start}ms)`,
-            }
+
+          const start = Date.now()
+          await synthesizeHttpSpeech({ text: '你好', config, timeoutMs: 10_000 })
+          return {
+            ok: true,
+            message: `连接成功 (${Date.now() - start}ms)`,
           }
         }
-        return { ok: false, message: '无法连接 TTS 服务' }
+
+        if (service === 'stt') {
+          const config = resolveHttpSttConfig(settings, { ignoreDisabled: true })
+          if (!config) {
+            const hasKey = Boolean(
+              nonEmptyString(settings.sttApiKey) ||
+                (settings.provider === 'openai' && nonEmptyString(settings.openaiApiKey)) ||
+                (settings.provider === 'custom' && nonEmptyString(settings.apiKey)),
+            )
+            return {
+              ok: false,
+              message: hasKey ? '尚未配置有效的 STT API 地址' : '尚未配置 STT API Key',
+            }
+          }
+
+          const start = Date.now()
+          await transcribeHttpSpeech({
+            audio: createSilentWavBuffer(100),
+            mimeType: 'audio/wav',
+            filename: 'test.wav',
+            config,
+            timeoutMs: 10_000,
+          })
+          return {
+            ok: true,
+            message: `连接成功 (${Date.now() - start}ms)`,
+          }
+        }
+
+        return { ok: false, message: '不支持的测试服务' }
       } catch (error: unknown) {
         return connectionFailure(error)
       }
@@ -194,54 +215,12 @@ export function registerStorageIpc(
 
   ipcMain.handle(IPC_CHANNELS.HISTORY_LIST, (event) => {
     assertTrustedMainRenderer(event, mainWindowSource)
-    return listSessions()
+    return getConversationRuntime().listSessions()
   })
-
-  ipcMain.handle(
-    IPC_CHANNELS.HISTORY_LOAD,
-    async (event, sessionId: unknown) => {
-      assertTrustedMainRenderer(event, mainWindowSource)
-      if (
-        typeof sessionId !== 'string'
-        || !isValidSessionId(sessionId)
-      ) {
-        throw new Error('INVALID_HISTORY_REQUEST')
-      }
-      const data = loadSession(sessionId)
-      if (!data) return null
-      const result = await getConversationRuntime().execute({
-        type: 'switchSession',
-        commandId: createCommandId(),
-        sessionId,
-      })
-      return result.ok
-        ? { ...data, messages: result.snapshot.messages }
-        : null
-    },
-  )
-
-  ipcMain.handle(
-    IPC_CHANNELS.HISTORY_DELETE,
-    async (event, sessionId: unknown) => {
-      assertTrustedMainRenderer(event, mainWindowSource)
-      if (
-        typeof sessionId !== 'string'
-        || !isValidSessionId(sessionId)
-      ) {
-        throw new Error('INVALID_HISTORY_REQUEST')
-      }
-      const result = await getConversationRuntime().execute({
-        type: 'deleteSession',
-        commandId: createCommandId(),
-        sessionId,
-      })
-      return result.ok
-    },
-  )
 
   ipcMain.handle(IPC_CHANNELS.MEMORY_LIST, (event) => {
     assertTrustedMainRenderer(event, mainWindowSource)
-    return getAllFacts()
+    return import('../memory/store').then(module => module.getAllFacts())
   })
 
   ipcMain.handle(
@@ -255,19 +234,34 @@ export function registerStorageIpc(
       ) {
         throw new Error('INVALID_MEMORY_REQUEST')
       }
-      return deleteFact(memoryId)
+      return import('../memory/store').then(module => module.deleteFact(memoryId))
     },
   )
 
   ipcMain.handle(IPC_CHANNELS.MEMORY_CLEAR, (event) => {
     assertTrustedMainRenderer(event, mainWindowSource)
-    clearAllFacts()
-    return true
+    return import('../memory/store').then(module => { module.clearAllFacts(); return true })
   })
-}
 
-function createCommandId(): string {
-  return `command_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  ipcMain.handle(IPC_CHANNELS.SKILLS_LIST, (event) => {
+    assertTrustedMainRenderer(event, mainWindowSource)
+    return listLocalSkills(join(app.getPath('userData'), APP_DATA_DIR, 'skills'))
+  })
+
+  ipcMain.handle(IPC_CHANNELS.MCP_TEST_SERVER, async (event, input: unknown) => {
+    assertTrustedMainRenderer(event, mainWindowSource)
+    const validated = validateMcpServerConfig(input)
+    if (!validated) {
+      return {
+        id: isRecord(input) && typeof input.id === 'string' ? input.id : '',
+        name: isRecord(input) && typeof input.name === 'string' ? input.name : '',
+        ok: false,
+        toolCount: 0,
+        error: 'MCP 服务配置无效。',
+      }
+    }
+    return testMcpServerConnection(validated)
+  })
 }
 
 function assertTrustedMainRenderer(
@@ -303,7 +297,8 @@ function assertTrustedMainRenderer(
     const isDevelopmentMain =
       (parsed.protocol === 'http:' ||
         parsed.protocol === 'https:') &&
-      !parsed.pathname.toLowerCase().endsWith('/mascot.html')
+      !parsed.pathname.toLowerCase().endsWith('/mascot.html') &&
+      !parsed.pathname.toLowerCase().endsWith('/quickbar.html')
     if (isMainFile || isDevelopmentMain) return
   } catch {
     // Fall through to the fixed public error below.
@@ -315,7 +310,8 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
   if (!isRecord(input)) throw new Error('INVALID_SETTINGS')
   const output: Record<string, unknown> = {}
   const stringKeys = [
-    'apiKey',
+    'apiKey', 'openaiApiKey', 'anthropicApiKey', 'geminiApiKey',
+    'openaiModel', 'anthropicModel', 'geminiModel',
     'tavilyApiKey',
     'characterName',
     'model',
@@ -323,33 +319,33 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
     'embeddingModel',
     'embeddingApiKey',
     'embeddingBaseURL',
-    'gptSovitsWorkPath',
-    'gptModelPath',
-    'sovitsModelPath',
-    'textLang',
-    'genieTtsWorkPath',
-    'onnxModelDir',
-    'refAudioPath',
-    'promptText',
-    'promptLang',
+    'ttsBaseURL',
+    'ttsModel',
+    'ttsVoice',
+    'ttsApiKey',
+    'sttBaseURL',
+    'sttModel',
+    'sttApiKey',
   ] as const
   const booleanKeys = [
+    'focusMode', 'clearOpenaiApiKey', 'clearAnthropicApiKey', 'clearGeminiApiKey',
     'embeddingEnabled',
     'memoryEnabled',
-    'ttsEnabled',
     'clearApiKey',
     'clearTavilyApiKey',
     'clearEmbeddingApiKey',
+    'customSupportsVision',
+    'ttsEnabled',
+    'sttEnabled',
+    'clearTtsApiKey',
+    'clearSttApiKey',
+    'workspaceContextEnabled',
   ] as const
 
   for (const key of stringKeys) {
     if (!Object.prototype.hasOwnProperty.call(input, key)) continue
     const value = input[key]
-    const limit =
-      key === 'promptText'
-        ? MAX_PROMPT_LENGTH
-        : MAX_SETTING_STRING_LENGTH
-    if (typeof value !== 'string' || value.length > limit) {
+    if (typeof value !== 'string' || value.length > MAX_SETTING_STRING_LENGTH) {
       throw new Error('INVALID_SETTINGS')
     }
     output[key] = value
@@ -362,29 +358,77 @@ function parseSettingsUpdate(input: unknown): SettingsUpdate {
     output[key] = input[key]
   }
 
-  for (const key of ['vectorWeight', 'speedFactor'] as const) {
-    if (!Object.prototype.hasOwnProperty.call(input, key)) continue
-    const value = input[key]
+  if (Object.prototype.hasOwnProperty.call(input, 'vectorWeight')) {
+    const value = input.vectorWeight
     if (typeof value !== 'number' || !Number.isFinite(value)) {
       throw new Error('INVALID_SETTINGS')
     }
-    output[key] = value
+    output.vectorWeight = value
   }
 
+  if (Object.prototype.hasOwnProperty.call(input, 'customContextWindow')) {
+    const value = input.customContextWindow
+    if (
+      typeof value !== 'number' ||
+      !Number.isInteger(value) ||
+      value < 4_096 ||
+      value > 2_000_000
+    ) {
+      throw new Error('INVALID_SETTINGS')
+    }
+    output.customContextWindow = value
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, 'provider')) {
+    if (!['custom', 'openai', 'anthropic', 'google'].includes(String(input.provider))) throw new Error('INVALID_SETTINGS')
+    output.provider = input.provider
+  }
   if (Object.prototype.hasOwnProperty.call(input, 'theme')) {
     if (input.theme !== 'light' && input.theme !== 'dark') {
       throw new Error('INVALID_SETTINGS')
     }
     output.theme = input.theme
   }
-  if (Object.prototype.hasOwnProperty.call(input, 'ttsEngine')) {
-    if (
-      input.ttsEngine !== 'gpt-sovits' &&
-      input.ttsEngine !== 'genie'
-    ) {
+
+  if (Object.prototype.hasOwnProperty.call(input, 'enabledSkillIds')) {
+    const rawIds = input.enabledSkillIds
+    if (!Array.isArray(rawIds) || rawIds.length > MAX_ENABLED_SKILL_IDS) {
       throw new Error('INVALID_SETTINGS')
     }
-    output.ttsEngine = input.ttsEngine
+    const seen = new Set<string>()
+    const validIds: string[] = []
+    for (const id of rawIds) {
+      if (typeof id !== 'string' || !isValidSkillId(id)) {
+        throw new Error('INVALID_SETTINGS')
+      }
+      if (!seen.has(id)) {
+        seen.add(id)
+        validIds.push(id)
+      }
+    }
+    output.enabledSkillIds = validIds
+  }
+
+  if (Object.prototype.hasOwnProperty.call(input, 'mcpServers')) {
+    const rawServers = input.mcpServers
+    if (!Array.isArray(rawServers) || rawServers.length > MAX_MCP_SERVERS) {
+      throw new Error('INVALID_SETTINGS')
+    }
+    const validatedServers: McpServerConfig[] = []
+    const seenServerIds = new Set<string>()
+    for (const entry of rawServers) {
+      const validated = validateMcpServerConfig(entry)
+      if (!validated) {
+        throw new Error('INVALID_SETTINGS')
+      }
+      const normalizedId = validated.id.toLowerCase()
+      if (seenServerIds.has(normalizedId)) {
+        throw new Error('INVALID_SETTINGS')
+      }
+      seenServerIds.add(normalizedId)
+      validatedServers.push(validated)
+    }
+    output.mcpServers = validatedServers
   }
 
   return output as SettingsUpdate
@@ -400,12 +444,13 @@ function parseConnectionSettings(
 
 function parseService(
   service: unknown,
-): 'chat' | 'tavily' | 'embedding' | 'tts' {
+): 'chat' | 'tavily' | 'embedding' | 'tts' | 'stt' {
   if (
     service === 'chat' ||
     service === 'tavily' ||
     service === 'embedding' ||
-    service === 'tts'
+    service === 'tts' ||
+    service === 'stt'
   ) {
     return service
   }
@@ -421,6 +466,20 @@ function nonEmptyString(value: unknown): string {
 function connectionFailure(
   error: unknown,
 ): { ok: false; message: string } {
+  if (error instanceof SpeechConfigError) {
+    return { ok: false, message: '尚未配置有效的语音服务地址' }
+  }
+  if (error instanceof HttpSpeechError) {
+    if (error.code === 'INVALID_KEY') {
+      return { ok: false, message: 'Key 无效' }
+    }
+    if (error.code === 'TIMEOUT') {
+      return { ok: false, message: '连接超时，请检查服务地址与网络' }
+    }
+    if (error.status === 404) {
+      return { ok: false, message: '模型不存在或服务地址错误' }
+    }
+  }
   const candidate = error as {
     status?: unknown
     name?: unknown
@@ -459,6 +518,38 @@ function connectionFailure(
   return {
     ok: false,
     message: '连接失败，请检查配置与服务状态',
+  }
+}
+
+function createSilentWavBuffer(durationMs: number): Uint8Array {
+  const sampleRate = 16_000
+  const channels = 1
+  const bitsPerSample = 16
+  const sampleCount = Math.max(1, Math.round((sampleRate * durationMs) / 1000))
+  const dataBytes = sampleCount * channels * (bitsPerSample / 8)
+  const buffer = new ArrayBuffer(44 + dataBytes)
+  const view = new DataView(buffer)
+
+  writeAscii(view, 0, 'RIFF')
+  view.setUint32(4, 36 + dataBytes, true)
+  writeAscii(view, 8, 'WAVE')
+  writeAscii(view, 12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, channels, true)
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * channels * (bitsPerSample / 8), true)
+  view.setUint16(32, channels * (bitsPerSample / 8), true)
+  view.setUint16(34, bitsPerSample, true)
+  writeAscii(view, 36, 'data')
+  view.setUint32(40, dataBytes, true)
+
+  return new Uint8Array(buffer)
+}
+
+function writeAscii(view: DataView, offset: number, text: string): void {
+  for (let i = 0; i < text.length; i += 1) {
+    view.setUint8(offset + i, text.charCodeAt(i))
   }
 }
 

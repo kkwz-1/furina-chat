@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useCallback } from 'react'
 import type { Expression } from '../../../shared/types'
+import { FURINA_MANIFEST } from '../../../shared/character'
 
 interface Live2DAvatarProps {
   expression: Expression
   isStreaming: boolean
   trackMouse?: boolean
-  audioAnalyser?: AnalyserNode | null
+  mouthLevel?: number
 }
 
 // 模型布局参数——参考 open-yachiyo DEFAULT_LAYOUT_CONFIG
@@ -30,7 +31,7 @@ const EXPRESSION_MAP: Partial<Record<Expression, string>> = {
 }
 
 // 嘴巴动画参数
-const MODEL_PATH = './model/芙宁娜.model3.json'
+const MODEL_PATH = FURINA_MANIFEST.live2d.modelPath
 
 // 鼠标视线跟随参数
 const MOUSE_TRACK_INTERVAL_MS = 50
@@ -91,14 +92,20 @@ interface PIXIApplication {
   destroy: (removeView?: boolean, options?: Record<string, unknown>) => void
 }
 
-const Live2DAvatar: React.FC<Live2DAvatarProps> = ({ expression, isStreaming, trackMouse = false, audioAnalyser }) => {
+const Live2DAvatar: React.FC<Live2DAvatarProps> = ({
+  expression,
+  isStreaming: _isStreaming,
+  trackMouse = false,
+  mouthLevel = 0,
+}) => {
   const containerRef = useRef<HTMLDivElement>(null)
   const pixiAppRef = useRef<PIXIApplication | null>(null)
   const modelRef = useRef<Live2DModelInstance | null>(null)
-  const mouthTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const idleMotionTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const mouseTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  const audioRafRef = useRef<number>(0)
+  const mouthRafRef = useRef<number>(0)
+  const targetMouthRef = useRef<number>(0)
+  const currentMouthRef = useRef<number>(0)
   const mousePosRef = useRef({ x: 0.5, y: 0.5 })
   const currentLookRef = useRef({ x: 0, y: 0, eyeX: 0, eyeY: 0 })
 
@@ -137,96 +144,69 @@ const Live2DAvatar: React.FC<Live2DAvatarProps> = ({ expression, isStreaming, tr
     }
   }, [])
 
-  // 停止嘴巴动画
-  const stopMouthAnimation = useCallback(() => {
-    if (mouthTimerRef.current) {
-      clearInterval(mouthTimerRef.current)
-      mouthTimerRef.current = null
-    }
-    const model = modelRef.current
-    if (!model) return
-    const coreModel = model.internalModel?.coreModel
+  const applyMouthParams = useCallback((value: number) => {
+    const coreModel = modelRef.current?.internalModel?.coreModel
     if (!coreModel) return
     try {
-      coreModel.setParameterValueById('ParamMouthOpenY', 0)
-      coreModel.setParameterValueById('ParamMouthForm', 0)
+      coreModel.setParameterValueById('ParamMouthOpenY', value)
+      coreModel.setParameterValueById('ParamMouthForm', value * 0.6)
     } catch { /* ignore */ }
   }, [])
+
+  // 停止嘴巴动画
+  const stopMouthAnimation = useCallback(() => {
+    if (mouthRafRef.current) {
+      cancelAnimationFrame(mouthRafRef.current)
+      mouthRafRef.current = 0
+    }
+    targetMouthRef.current = 0
+    currentMouthRef.current = 0
+    applyMouthParams(0)
+  }, [applyMouthParams])
 
   // 表情变化时应用
   useEffect(() => {
     applyExpression(expression)
   }, [expression, applyExpression])
 
-  // streaming 状态变化 → 嘴巴仅在音频播放时张开
+  // === 标量口型驱动（平滑插值并在回落至 0 后自动停止 rAF） ===
   useEffect(() => {
-    if (!audioAnalyser) {
-      stopMouthAnimation()
-    }
-    return () => stopMouthAnimation()
-  }, [audioAnalyser, stopMouthAnimation])
+    const clamped = Number.isFinite(mouthLevel)
+      ? Math.min(1, Math.max(0, mouthLevel))
+      : 0
+    targetMouthRef.current = clamped
 
-  // === 音频驱动的嘴型动画（替换固定序列） ===
-  useEffect(() => {
-    const analyser = audioAnalyser
-    if (!analyser) {
-      // 无音频时确保嘴闭合
-      if (!isStreaming) {
-        const coreModel = modelRef.current?.internalModel?.coreModel
-        if (coreModel) {
-          try {
-            coreModel.setParameterValueById('ParamMouthOpenY', 0)
-            coreModel.setParameterValueById('ParamMouthForm', 0)
-          } catch { /* ignore */ }
-        }
+    if (clamped <= 0.005 && currentMouthRef.current <= 0.005) {
+      if (mouthRafRef.current) {
+        cancelAnimationFrame(mouthRafRef.current)
+        mouthRafRef.current = 0
       }
+      currentMouthRef.current = 0
+      applyMouthParams(0)
       return
     }
 
-    // 停掉固定序列动画
-    if (mouthTimerRef.current) {
-      clearInterval(mouthTimerRef.current)
-      mouthTimerRef.current = null
-    }
-
-    const bufferLength = analyser.frequencyBinCount
-    const dataArray = new Uint8Array(bufferLength)
+    if (mouthRafRef.current) return
 
     const tick = () => {
-      const coreModel = modelRef.current?.internalModel?.coreModel
-      if (!coreModel) {
-        audioRafRef.current = requestAnimationFrame(tick)
+      const target = targetMouthRef.current
+      const current = currentMouthRef.current
+      const next = current + (target - current) * 0.35
+
+      if (target <= 0.005 && next <= 0.005) {
+        currentMouthRef.current = 0
+        applyMouthParams(0)
+        mouthRafRef.current = 0
         return
       }
 
-      analyser.getByteTimeDomainData(dataArray)
-
-      // 计算 RMS 振幅
-      let sum = 0
-      for (let i = 0; i < bufferLength; i++) {
-        const normalized = (dataArray[i] - 128) / 128
-        sum += normalized * normalized
-      }
-      const rms = Math.sqrt(sum / bufferLength)
-      const mouthOpen = Math.min(1, rms * 3.5)
-
-      try {
-        coreModel.setParameterValueById('ParamMouthOpenY', mouthOpen)
-        coreModel.setParameterValueById('ParamMouthForm', mouthOpen * 0.6)
-      } catch { /* ignore */ }
-
-      audioRafRef.current = requestAnimationFrame(tick)
+      currentMouthRef.current = next
+      applyMouthParams(next)
+      mouthRafRef.current = requestAnimationFrame(tick)
     }
 
-    audioRafRef.current = requestAnimationFrame(tick)
-
-    return () => {
-      if (audioRafRef.current) {
-        cancelAnimationFrame(audioRafRef.current)
-        audioRafRef.current = 0
-      }
-    }
-  }, [audioAnalyser, isStreaming])
+    mouthRafRef.current = requestAnimationFrame(tick)
+  }, [mouthLevel, applyMouthParams])
 
   // === 鼠标视线跟随 ===
   useEffect(() => {
@@ -473,7 +453,6 @@ const Live2DAvatar: React.FC<Live2DAvatarProps> = ({ expression, isStreaming, tr
       if (idleMotionTimerRef.current) { clearInterval(idleMotionTimerRef.current); idleMotionTimerRef.current = null }
       stopMouthAnimation()
       if (mouseTimerRef.current) { clearInterval(mouseTimerRef.current); mouseTimerRef.current = null }
-      if (audioRafRef.current) { cancelAnimationFrame(audioRafRef.current); audioRafRef.current = 0 }
       if (pixiAppRef.current) {
         try { pixiAppRef.current.destroy(true, { children: true }) } catch { /* ignore */ }
         pixiAppRef.current = null

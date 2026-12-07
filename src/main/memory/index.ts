@@ -17,4 +17,5 @@ export type {
   MemoryExtractionState,
   MemoryFact,
   MemoryCategory,
+  MemoryKind,
 } from './types'

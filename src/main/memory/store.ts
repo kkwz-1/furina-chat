@@ -1,4 +1,5 @@
-import { app } from 'electron'
+import electron from 'electron'
+const { app } = electron
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { APP_DATA_DIR } from '../../shared/constants'
@@ -13,6 +14,7 @@ const MAX_FACTS = 500
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024
 
 export interface IncomingMemoryFact {
+  kind: MemoryFact['kind']
   content: string
   category: MemoryFact['category']
   importance: number
@@ -53,7 +55,7 @@ export function createMemoryStore(
 
   function emptyDocument(): MemoryStoreDocument {
     return {
-      version: 3,
+      version: 4,
       facts: [],
       lastExtractedAt: 0,
       lastExtractionAttemptAt: 0,
@@ -131,7 +133,8 @@ export function createMemoryStore(
 
       for (const item of incoming) {
         const existing = document.facts.find(
-          (fact) => fact.content === item.content,
+          (fact) =>
+            fact.kind === item.kind && fact.content === item.content,
         )
         if (existing) {
           existing.importance = Math.max(
@@ -139,6 +142,7 @@ export function createMemoryStore(
             clamp(item.importance, 1, 10),
           )
           existing.source = item.source || existing.source
+          existing.kind = item.kind
           existing.category = item.category
           if (item.embedding?.length) {
             existing.embedding = [...item.embedding]
@@ -149,6 +153,7 @@ export function createMemoryStore(
 
         const fact: MemoryFact = {
           id: createId(),
+          kind: item.kind,
           content: item.content,
           category: item.category,
           importance: clamp(item.importance, 1, 10),
@@ -235,7 +240,10 @@ export function createMemoryStore(
 function migrateDocument(raw: unknown): MemoryStoreDocument | null {
   if (!isRecord(raw) || !Array.isArray(raw.facts)) return null
   const version = raw.version === undefined ? 1 : raw.version
-  if (typeof version !== 'number' || ![1, 2, 3].includes(version)) {
+  if (
+    typeof version !== 'number' ||
+    ![1, 2, 3, 4].includes(version)
+  ) {
     return null
   }
 
@@ -243,7 +251,7 @@ function migrateDocument(raw: unknown): MemoryStoreDocument | null {
   if (normalizedFacts.some((fact) => fact === null)) return null
   const facts = normalizedFacts as MemoryFact[]
   return {
-    version: 3,
+    version: 4,
     facts,
     lastExtractedAt: nonNegativeNumber(raw.lastExtractedAt),
     lastExtractionAttemptAt: nonNegativeNumber(
@@ -270,6 +278,7 @@ function normalizeFact(value: unknown): MemoryFact | null {
   }
   return {
     id: value.id,
+    kind: isMemoryKind(value.kind) ? value.kind : 'user_fact',
     content: value.content,
     category: value.category,
     importance: clamp(numberOr(value.importance, 5), 1, 10),
@@ -349,6 +358,10 @@ function isMemoryCategory(
     typeof value === 'string' &&
     MEMORY_CATEGORIES.has(value as MemoryFact['category'])
   )
+}
+
+function isMemoryKind(value: unknown): value is MemoryFact['kind'] {
+  return value === 'user_fact' || value === 'shared_episode'
 }
 
 const MEMORY_CATEGORIES = new Set<MemoryFact['category']>([

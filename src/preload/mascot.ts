@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { MascotStatusBubble } from '../shared/conversation'
 
 // This preload is intentionally standalone. Electron's sandboxed preload
 // loader supports `require("electron")`, but not local bundle chunks.
@@ -6,14 +7,14 @@ const IPC_CHANNELS = {
   MASCOT_DRAG: 'mascot:drag',
   MASCOT_RESIZE: 'mascot:resize',
   MASCOT_INTERACTIVE: 'mascot:interactive',
+  MASCOT_OPEN_QUICKBAR: 'mascot:open-quickbar',
+  MASCOT_MOUTH_LEVEL: 'mascot:mouth-level',
+  MASCOT_STATUS_BUBBLE: 'mascot:status-bubble',
   CHAT_TOKEN: 'chat:token',
   CHAT_TOOL_START: 'chat:tool-start',
   CHAT_TOOL_DONE: 'chat:tool-done',
   CHAT_DONE: 'chat:done',
   CHAT_ERROR: 'chat:error',
-  CHAT_AUDIO: 'chat:audio',
-  CHAT_AUDIO_DONE: 'chat:audio-done',
-  CHAT_AUDIO_RESET: 'chat:audio-reset',
 } as const
 
 function listen<T>(
@@ -41,6 +42,12 @@ contextBridge.exposeInMainWorld('api', {
   }) => ipcRenderer.send(IPC_CHANNELS.MASCOT_RESIZE, size),
   mascotInteractive: (interactive: boolean) =>
     ipcRenderer.send(IPC_CHANNELS.MASCOT_INTERACTIVE, interactive),
+  openQuickBar: () =>
+    ipcRenderer.send(IPC_CHANNELS.MASCOT_OPEN_QUICKBAR),
+  onMouthLevel: (callback: (level: number) => void) =>
+    listen(IPC_CHANNELS.MASCOT_MOUTH_LEVEL, callback),
+  onStatusBubble: (callback: (bubble: MascotStatusBubble | null) => void) =>
+    listen(IPC_CHANNELS.MASCOT_STATUS_BUBBLE, callback),
 
   onToken: (callback: (payload: unknown) => void) =>
     listen(IPC_CHANNELS.CHAT_TOKEN, callback),
@@ -52,10 +59,4 @@ contextBridge.exposeInMainWorld('api', {
     listen(IPC_CHANNELS.CHAT_DONE, callback),
   onError: (callback: (payload: unknown) => void) =>
     listen(IPC_CHANNELS.CHAT_ERROR, callback),
-  onAudio: (callback: (payload: unknown) => void) =>
-    listen(IPC_CHANNELS.CHAT_AUDIO, callback),
-  onAudioDone: (callback: (payload: unknown) => void) =>
-    listen(IPC_CHANNELS.CHAT_AUDIO_DONE, callback),
-  onAudioReset: (callback: (payload: unknown) => void) =>
-    listen(IPC_CHANNELS.CHAT_AUDIO_RESET, callback),
 })

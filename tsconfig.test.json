@@ -1,22 +1,27 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "module": "CommonJS",
-    "moduleResolution": "Node",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
     "isolatedModules": false,
-    "noEmit": false,
+    "noEmit": true,
     "outDir": ".cache/tests",
     "rootDir": "."
   },
   "include": [
     "src/shared/**/*.ts",
     "src/main/conversation/**/*.ts",
+    "src/main/character/**/*.ts",
     "src/main/windows/**/*.ts",
     "src/main/security/**/*.ts",
     "src/main/memory/**/*.ts",
-    "src/renderer/hooks/audioRunQueue.ts",
     "src/renderer/store/conversationReducer.ts",
+    "src/renderer/components/chat/markdown.ts",
     "tests/**/*.ts"
   ],
-  "exclude": ["node_modules", "out", "dist"]
+  "exclude": [
+    "node_modules",
+    "out",
+    "dist"
+  ]
 }

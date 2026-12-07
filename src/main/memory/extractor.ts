@@ -1,5 +1,5 @@
 import { loadSettings } from '../storage/settings'
-import { getOrCreateClient } from '../ai/client'
+import { completeText, selectedModel } from '../agent/models'
 import { cleanJsonResponse } from '../utils/text'
 import { computeEmbeddings } from './embedding'
 import {
@@ -26,6 +26,16 @@ export interface MemoryExtractionSettings {
   embeddingEnabled: boolean
 }
 
+export interface ExtractedCharacterDelta {
+  mood?: string
+  relationshipDelta?: number
+}
+
+export interface MemoryExtractionResult {
+  facts: MemoryFact[]
+  characterDelta?: ExtractedCharacterDelta
+}
+
 export interface MemoryExtractorDependencies {
   getSettings(): MemoryExtractionSettings
   getExtractionState(): {
@@ -44,6 +54,7 @@ export interface MemoryExtractorDependencies {
   ): Promise<string>
   embed(texts: string[], signal?: AbortSignal): Promise<number[][]>
   upsertFacts(facts: IncomingMemoryFact[]): MemoryFact[]
+  onCharacterDelta?: (delta: ExtractedCharacterDelta) => void
   now?: () => number
 }
 
@@ -52,6 +63,10 @@ export interface MemoryExtractor {
     messages: MemoryExtractionMessage[],
     signal?: AbortSignal,
   ): Promise<MemoryFact[]>
+  extractBatch(
+    messages: MemoryExtractionMessage[],
+    signal?: AbortSignal,
+  ): Promise<MemoryExtractionResult>
 }
 
 /**
@@ -63,54 +78,59 @@ export function createMemoryExtractor(
 ): MemoryExtractor {
   const now = dependencies.now ?? Date.now
 
-  return {
-    async extractFacts(messages, signal) {
-      const settings = dependencies.getSettings()
-      if (settings.memoryEnabled === false || !settings.apiKey) return []
+  async function extractBatch(
+    messages: MemoryExtractionMessage[],
+    signal?: AbortSignal,
+  ): Promise<MemoryExtractionResult> {
+    const settings = dependencies.getSettings()
+    if (settings.memoryEnabled === false || !settings.apiKey) {
+      return { facts: [] }
+    }
 
-      const userMessages = messages.filter(({ role }) => role === 'user')
-      const state = dependencies.getExtractionState()
-      const newTurns = countNewUserTurns(userMessages, state)
-      if (newTurns < MIN_NEW_USER_TURNS) return []
-      if (
-        state.lastAttemptAt > 0 &&
-        now() - state.lastAttemptAt < MIN_ATTEMPT_INTERVAL_MS
-      ) {
-        return []
-      }
+    const userMessages = messages.filter(({ role }) => role === 'user')
+    const state = dependencies.getExtractionState()
+    const newTurns = countNewUserTurns(userMessages, state)
+    if (newTurns < MIN_NEW_USER_TURNS) return { facts: [] }
+    if (
+      state.lastAttemptAt > 0 &&
+      now() - state.lastAttemptAt < MIN_ATTEMPT_INTERVAL_MS
+    ) {
+      return { facts: [] }
+    }
 
-      const recent = messages.slice(-12)
-      const totalText = recent
-        .map(({ content }) => content)
-        .join('')
-        .trim()
-      if (totalText.length < 30) return []
+    const recent = messages.slice(-12)
+    const totalText = recent
+      .map(({ content }) => content)
+      .join('')
+      .trim()
+    if (totalText.length < 30) return { facts: [] }
 
-      throwIfAborted(signal)
-      const lastUserMessage = userMessages.at(-1)
-      dependencies.recordExtractionAttempt(
-        userMessages.length,
-        lastUserMessage?.id,
+    throwIfAborted(signal)
+    const lastUserMessage = userMessages.at(-1)
+    dependencies.recordExtractionAttempt(
+      userMessages.length,
+      lastUserMessage?.id,
+    )
+
+    try {
+      const responseText = await dependencies.generate(
+        buildPrompt(recent),
+        settings.model,
+        signal,
       )
+      throwIfAborted(signal)
+      const parsed = JSON.parse(cleanJsonResponse(responseText)) as unknown
+      const { rawFacts, characterDelta } = parseExtractionPayload(parsed)
 
-      try {
-        const responseText = await dependencies.generate(
-          buildPrompt(recent),
-          settings.model,
-          signal,
+      const valid = rawFacts
+        .map(normalizeGeneratedFact)
+        .filter(
+          (fact): fact is Omit<IncomingMemoryFact, 'embedding'> =>
+            fact !== null,
         )
-        throwIfAborted(signal)
-        const parsed = JSON.parse(cleanJsonResponse(responseText)) as unknown
-        if (!Array.isArray(parsed)) return []
 
-        const valid = parsed
-          .map(normalizeGeneratedFact)
-          .filter(
-            (fact): fact is Omit<IncomingMemoryFact, 'embedding'> =>
-              fact !== null,
-          )
-        if (valid.length === 0) return []
-
+      let upserted: MemoryFact[] = []
+      if (valid.length > 0) {
         let embeddings: number[][] = []
         if (settings.embeddingEnabled) {
           embeddings = await dependencies.embed(
@@ -120,7 +140,7 @@ export function createMemoryExtractor(
           throwIfAborted(signal)
         }
 
-        return dependencies.upsertFacts(
+        upserted = dependencies.upsertFacts(
           valid.map((fact, index) => ({
             ...fact,
             embedding: embeddings[index]?.length
@@ -128,47 +148,43 @@ export function createMemoryExtractor(
               : undefined,
           })),
         )
-      } catch (error) {
-        if (signal?.aborted || isAbortError(error)) {
-          throw asAbortError(signal?.reason ?? error)
-        }
-        if (
-          error instanceof SyntaxError ||
-          (error instanceof Error && error.message.includes('JSON'))
-        ) {
-          console.warn('[Memory] Model returned invalid JSON')
-        } else {
-          console.error('[Memory] Extraction failed')
-        }
-        return []
       }
+
+      if (characterDelta) {
+        dependencies.onCharacterDelta?.(characterDelta)
+      }
+
+      return { facts: upserted, characterDelta }
+    } catch (error) {
+      if (signal?.aborted || isAbortError(error)) {
+        throw asAbortError(signal?.reason ?? error)
+      }
+      if (
+        error instanceof SyntaxError ||
+        (error instanceof Error && error.message.includes('JSON'))
+      ) {
+        console.warn('[Memory] Model returned invalid JSON')
+      } else {
+        console.error('[Memory] Extraction failed')
+      }
+      return { facts: [] }
+    }
+  }
+
+  return {
+    extractBatch,
+    async extractFacts(messages, signal) {
+      const result = await extractBatch(messages, signal)
+      return result.facts
     },
   }
 }
 
 const defaultExtractor = createMemoryExtractor({
-  getSettings: loadSettings,
+  getSettings: () => { const settings = loadSettings(); return { ...settings, apiKey: selectedModel(settings).key } },
   getExtractionState,
   recordExtractionAttempt,
-  generate: async (prompt, model, signal) => {
-    const client = getOrCreateClient()
-    const response = await client.chat.completions.create(
-      {
-        model,
-        messages: [
-          {
-            role: 'system',
-            content: '你是记忆提取器。只返回 JSON 数组，不要输出其他内容。',
-          },
-          { role: 'user', content: prompt },
-        ],
-        temperature: 0.3,
-        max_tokens: 1_024,
-      },
-      { signal },
-    )
-    return response.choices[0]?.message?.content?.trim() || '[]'
-  },
+  generate: (prompt, _model, signal) => completeText(loadSettings(), '你是个人长期记忆与角色状态提取器。只返回 JSON 对象。', prompt, signal),
   embed: computeEmbeddings,
   upsertFacts,
 })
@@ -204,23 +220,60 @@ function buildPrompt(messages: MemoryExtractionMessage[]): string {
   const conversation = messages
     .map(
       ({ role, content }) =>
-        `${role === 'user' ? '用户' : 'AI'}：${content}`,
+        `${role === 'user' ? '用户' : '角色'}：${content}`,
     )
     .join('\n')
-  return `从以下对话中提取关于用户、且值得长期记忆的事实。
+  return `从以下对话中提取值得长期保存的【个人用户事实】与【共同经历】，并可选给出角色情绪与关系变化。
 规则：
-1. 只提取关于用户的事实，不提取关于 AI 的内容。
-2. 每条事实不超过 40 个字符。
-3. 不提取只在当下有效的临时信息。
-4. category 只能是 identity/preference/habit/relationship/event/opinion/goal/other。
-5. importance 是 1 到 10 的整数。
-6. 没有值得记忆的内容时返回 []。
+1. 只提取与用户本人或双方关系相关的长期信息（kind 只能是 user_fact 或 shared_episode）。
+2. 明确排除所有代码仓库、项目与技术实现细节：不要提取文件路径、目录结构、依赖包、构建或测试命令、代码架构、Git 分支/提交记录、接口字段、临时报错日志或项目约定（这些属于工作区上下文 Workspace Context，绝不写入个人长期记忆）。
+3. user_fact 只描述用户本人；shared_episode 描述用户与角色共同完成、约定或经历的具体生活/情感事件。
+4. user_fact 不超过 40 个字符，shared_episode 不超过 80 个字符。
+5. 不提取只在当下有效的临时信息。
+6. category 只能是 identity/preference/habit/relationship/event/opinion/goal/other；importance 是 1 到 10 的整数。
+7. characterDelta 可选，字段仅限 mood(composed/playful/warm/concerned/pensive) 和 relationshipDelta(-1/0/1)；只在明显影响双方关系的共同经历中调整 relationshipDelta，否则为 0；不要输出任何身份字段。
+8. 没有值得记忆的个人内容时，facts 返回 []。
 
-只返回 JSON 数组，例如：
-[{"content":"用户喜欢咖啡","category":"preference","importance":7,"source":"用户说喜欢咖啡"}]
+只返回 JSON 对象，例如：
+{"facts":[{"kind":"user_fact","content":"用户喜欢咖啡","category":"preference","importance":7,"source":"用户说喜欢咖啡"},{"kind":"shared_episode","content":"我们一起完成了首次语音测试","category":"event","importance":8,"source":"一起测试语音"}],"characterDelta":{"mood":"warm","relationshipDelta":0}}
 
 对话：
 ${conversation}`
+}
+
+function parseExtractionPayload(parsed: unknown): {
+  rawFacts: unknown[]
+  characterDelta?: ExtractedCharacterDelta
+} {
+  if (Array.isArray(parsed)) {
+    return { rawFacts: parsed }
+  }
+  if (!isRecord(parsed)) {
+    return { rawFacts: [] }
+  }
+  const rawFacts = Array.isArray(parsed.facts) ? parsed.facts : []
+  const characterDelta = normalizeCharacterDelta(parsed.characterDelta)
+  return { rawFacts, characterDelta }
+}
+
+function normalizeCharacterDelta(
+  value: unknown,
+): ExtractedCharacterDelta | undefined {
+  if (!isRecord(value)) return undefined
+  const delta: ExtractedCharacterDelta = {}
+  if (typeof value.mood === 'string' && VALID_MOODS.has(value.mood)) {
+    delta.mood = value.mood
+  }
+  if (
+    typeof value.relationshipDelta === 'number' &&
+    Number.isFinite(value.relationshipDelta)
+  ) {
+    delta.relationshipDelta = clamp(Math.trunc(value.relationshipDelta), -1, 1)
+  }
+  if (delta.mood === undefined && delta.relationshipDelta === undefined) {
+    return undefined
+  }
+  return delta
 }
 
 function normalizeGeneratedFact(
@@ -233,7 +286,11 @@ function normalizeGeneratedFact(
   ) {
     return null
   }
-  const content = value.content.trim().slice(0, 40)
+  const kind =
+    value.kind === 'shared_episode' ? 'shared_episode' : 'user_fact'
+  const content = value.content
+    .trim()
+    .slice(0, kind === 'shared_episode' ? 80 : 40)
   const category = isValidCategory(value.category)
     ? value.category
     : 'other'
@@ -243,6 +300,7 @@ function normalizeGeneratedFact(
       ? value.importance
       : 5
   return {
+    kind,
     content,
     category,
     importance: clamp(Math.round(numericImportance), 1, 10),
@@ -275,6 +333,14 @@ const VALID_CATEGORIES = new Set<MemoryFact['category']>([
   'opinion',
   'goal',
   'other',
+])
+
+const VALID_MOODS = new Set<string>([
+  'composed',
+  'playful',
+  'warm',
+  'concerned',
+  'pensive',
 ])
 
 function clamp(value: number, minimum: number, maximum: number): number {

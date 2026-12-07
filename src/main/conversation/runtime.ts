@@ -1,18 +1,19 @@
-import type { Message } from '../../shared/types'
+import { randomUUID } from 'node:crypto'
+import type { AgentSession, AgentSessionEvent, SessionManager, ToolDefinition } from '@earendil-works/pi-coding-agent'
+import type { Message, ToolCall } from '../../shared/types'
+import type { ResolvedAppSettings } from '../../shared/settings'
 import {
-  MAX_MESSAGE_LENGTH,
-  type ActiveConversationRun,
-  type ConversationCommand,
-  type ConversationCommandResult,
-  type ConversationRunPhase,
-  type ConversationSnapshot,
-  type ConversationUpdate,
-  type PublicFailure,
-  type RuntimeToolUpdate,
-  type WebpageAuthorizationPrompt,
+  MAX_MESSAGE_LENGTH, type ApprovalTier, type ConversationCommand, type ConversationCommandResult,
+  type ConversationSnapshot, type ConversationUpdate, type AgentSessionSummary,
+  type DesktopSnapshotPreview, type PublicFailure, type SessionFileChange, type TrustScope,
 } from '../../shared/conversation'
-
-type MaybePromise<T> = T | Promise<T>
+import type { DesktopSnapshotMode, DesktopSnapshotStore } from '../agent/desktop-snapshot'
+import type { EditSnapshotStore } from '../agent/edit-snapshots'
+import { PiSessionStore } from '../agent/sessions'
+import { createDesktopSession, type DesktopSessionOptions } from '../agent/session'
+import { projectSession } from '../agent/projection'
+import { selectedModel } from '../agent/models'
+import type { WebTools } from '../agent/tools'
 
 export interface SessionDocument {
   title: string
@@ -20,913 +21,504 @@ export interface SessionDocument {
   createdAt: number
   updatedAt: number
 }
-
-export interface SessionStore {
-  list(): unknown[]
-  load(sessionId: string): MaybePromise<SessionDocument | null>
-  save(sessionId: string, document: SessionDocument): MaybePromise<void>
-  delete(sessionId: string): MaybePromise<boolean>
-}
-
-export interface RunContext {
-  readonly runId: string
-  readonly sessionId: string
-  readonly userMessageId: string
-  readonly assistantMessageId: string
-  readonly text: string
-  readonly history: ReadonlyArray<Readonly<Message>>
-  readonly messageIds: Readonly<{
-    user: string
-    assistant: string
-  }>
-  readonly settingsSnapshot: Readonly<Record<string, unknown>>
-  readonly rootAbortSignal: AbortSignal
-  emitToken(token: string): void
-  emitTool(update: RuntimeToolUpdate): void
-  setPhase(phase: ConversationRunPhase): void
-  emitSentence(sentence: string): void
-  waitForSpeech(): Promise<void>
-  requestWebpageAuthorization(url: string): Promise<void>
-}
-
-export interface SpeechContext {
-  readonly runId: string
-  readonly sessionId: string
-  readonly text: string
-  readonly signal: AbortSignal
-  readonly settingsSnapshot: Readonly<Record<string, unknown>>
-}
-
-export interface ConversationRuntimeDependencies {
-  sessions: SessionStore
-  generate(context: RunContext): Promise<string | void>
-  speak(context: SpeechContext): Promise<void>
-  createId(prefix: string): string
-  now(): number
-  settingsSnapshot?(): Record<string, unknown>
-  initialSessionId?: string
-  cancellationTimeoutMs?: number
-  authorizationTimeoutMs?: number
-  updateIntervalMs?: number
-  onAudioReset?(runId: string): void
-}
-
 export interface ConversationRuntime {
   execute(command: ConversationCommand): Promise<ConversationCommandResult>
+  startTurn(request: ConversationTurnRequest): Promise<ConversationCommandResult>
   snapshot(): ConversationSnapshot
   subscribe(listener: (update: ConversationUpdate) => void): () => void
   shutdown(): Promise<void>
 }
-
-interface PendingAuthorization {
-  prompt: WebpageAuthorizationPrompt
-  resolve: () => void
-  reject: (error: Error) => void
-  timer: ReturnType<typeof setTimeout>
+export interface DesktopConversationRuntime extends ConversationRuntime {
+  listSessions(): Promise<AgentSessionSummary[]>
+  listSessionChanges(): Promise<SessionFileChange[]>
+  revertSessionChange(changeId: string): Promise<SessionFileChange>
+  captureDesktopSnapshot(mode?: DesktopSnapshotMode): Promise<DesktopSnapshotPreview | null>
+  clearDesktopSnapshot(token?: string): Promise<void>
+}
+export type ConversationTurnOrigin = 'text' | 'voice' | 'proactive'
+export interface ConversationTurnRequest {
+  origin: ConversationTurnOrigin
+  prompt: string
+  visibleUserText?: string
+  snapshotToken?: string
+}
+export interface CompanionTurnContext {
+  runId: string
+  text: string
+  origin: ConversationTurnOrigin
+  history: Message[]
+  workspacePath: string | null
+  focusMode: boolean
+  settings: Readonly<ResolvedAppSettings>
+  signal: AbortSignal
+}
+export interface CompanionTurnOutcome {
+  hadToolUse: boolean
+  turnFailed: boolean
+  signal: AbortSignal
+}
+export interface CompanionTurnHooks {
+  systemPrompt: string
+  onText?(delta: string): void
+  finish(text: string, outcome: CompanionTurnOutcome): Promise<void>
+  reset?(): void
+}
+export type PartnerTurnContext = CompanionTurnContext
+export type PartnerTurnOutcome = CompanionTurnOutcome
+export type PartnerTurnHooks = CompanionTurnHooks
+export interface PreparedExtensions {
+  extraSystemPrompts: string[]
+  extraTools: ToolDefinition[]
+  dispose?(): Promise<void>
 }
 
-interface InternalRun {
-  readonly publicRun: ActiveConversationRun
-  readonly controller: AbortController
-  readonly originMessages: Message[]
-  originTitle: string
-  readonly originCreatedAt: number
-  readonly settingsSnapshot: Readonly<Record<string, unknown>>
-  generationTask: Promise<string | void> | null
-  speechTasks: Set<Promise<void>>
-  speechTail: Promise<void>
-  finalized: boolean
+export interface ConversationRuntimeDependencies {
+  sessions: PiSessionStore
+  settingsSnapshot(): ResolvedAppSettings
+  web(settings: ResolvedAppSettings): WebTools
+  legacy?: { list(): AgentSessionSummary[]; load(id: string): SessionDocument | null }
+  createSession?(options: DesktopSessionOptions): Promise<AgentSession>
+  prepareCompanion?(context: CompanionTurnContext): Promise<CompanionTurnHooks>
+  prepareExtensions?(context: {
+    workspacePath: string | null
+    settings: ResolvedAppSettings
+    signal: AbortSignal
+  }): Promise<PreparedExtensions>
+  authorizationTimeoutMs?: number
+  editSnapshots?: EditSnapshotStore
+  snapshots?: DesktopSnapshotStore
+  onSpeechText?: (runId: string, text: string, signal: AbortSignal) => void
+  onSpeechReset?: (runId: string) => void
 }
-
-const PUBLIC_FAILURES = {
-  INVALID_COMMAND: {
-    code: 'INVALID_COMMAND',
-    message: '请求格式无效，请重试。',
-  },
-  MESSAGE_TOO_LONG: {
-    code: 'MESSAGE_TOO_LONG',
-    message: '消息不能超过 8000 个字符。',
-  },
-  GENERATION_FAILED: {
-    code: 'GENERATION_FAILED',
-    message: '回复生成失败，请稍后重试。',
-  },
-  SESSION_NOT_FOUND: {
-    code: 'SESSION_NOT_FOUND',
-    message: '找不到该会话。',
-  },
-  WEBPAGE_DENIED: {
-    code: 'WEBPAGE_DENIED',
-    message: '网页访问未获授权。',
-  },
-  STORAGE_FAILED: {
-    code: 'STORAGE_FAILED',
-    message: '本地数据保存失败，请检查磁盘后重试。',
-  },
-} as const satisfies Record<PublicFailure['code'], PublicFailure>
-
 export class ConversationCancelledError extends Error {
-  constructor(message = 'Conversation run cancelled') {
-    super(message)
-    this.name = 'ConversationCancelledError'
-  }
+  constructor() { super('Conversation cancelled'); this.name = 'AbortError' }
 }
-
 export function isConversationCancelled(error: unknown): boolean {
-  return (
-    error instanceof ConversationCancelledError
-    || (error instanceof DOMException && error.name === 'AbortError')
-    || (
-      typeof error === 'object'
-      && error !== null
-      && 'name' in error
-      && (error as { name?: unknown }).name === 'AbortError'
-    )
-  )
+  return error instanceof Error && (error.name === 'AbortError' || error.name === 'ConversationCancelledError')
+}
+interface Run {
+  id: string
+  controller: AbortController
+  session?: AgentSession
+  task?: Promise<void>
+  hooks?: CompanionTurnHooks
+  live?: AgentSession['messages'][number]
+  hadToolUse: boolean
+  updates: Map<string, Partial<ToolCall>>
 }
 
-function cloneMessage(message: Message): Message {
-  return {
-    ...message,
-    toolCalls: message.toolCalls?.map((tool) => ({
-      ...tool,
-      arguments: { ...tool.arguments },
-    })),
+function mapGenerationFailure(error: unknown): PublicFailure {
+  const code = error instanceof Error ? error.message : ''
+  switch (code) {
+    case 'VISION_NOT_SUPPORTED':
+      return { code: 'VISION_NOT_SUPPORTED', message: '当前模型不支持图片输入，请在设置中开启 Vision 支持或切换支持视觉的模型。' }
+    case 'MODEL_NOT_CONFIGURED':
+      return { code: 'GENERATION_FAILED', message: '请先在设置中配置模型和 API Key。' }
+    case 'MODEL_NOT_FOUND':
+      return { code: 'GENERATION_FAILED', message: '找不到所选模型，请检查设置中的模型名称。' }
+    case 'INVALID_MODEL_ENDPOINT':
+      return { code: 'GENERATION_FAILED', message: '模型服务地址无效，请检查设置中的 API 地址。' }
+    case 'WORKSPACE_CHANGED':
+      return { code: 'GENERATION_FAILED', message: '工作区目录已变更或不可用，请重新选择工作区或新建会话。' }
+    default:
+      return { code: 'GENERATION_FAILED', message: '任务失败，请检查模型配置、工作区或网络后重试。' }
   }
 }
 
-function cloneMessages(messages: readonly Message[]): Message[] {
-  return messages.map(cloneMessage)
-}
-
-function defaultTitle(messages: readonly Message[]): string {
-  const firstUserMessage = messages.find((message) => message.role === 'user')
-  if (!firstUserMessage) return '新对话'
-  return firstUserMessage.content.trim().slice(0, 30) || '新对话'
-}
-
-function freezeRunContext(context: Omit<
-  RunContext,
-  | 'emitToken'
-  | 'emitTool'
-  | 'setPhase'
-  | 'emitSentence'
-  | 'waitForSpeech'
-  | 'requestWebpageAuthorization'
->): void {
-  Object.freeze(context.messageIds)
-  Object.freeze(context.history)
-  Object.freeze(context.settingsSnapshot)
-}
-
-class ConversationRuntimeImpl implements ConversationRuntime {
-  private readonly listeners = new Set<(update: ConversationUpdate) => void>()
-  private readonly pendingAuthorizations = new Map<string, PendingAuthorization>()
-  private commandTail: Promise<void> = Promise.resolve()
-  private revision = 0
-  private currentSessionId: string
-  private currentMessages: Message[] = []
-  private currentTitle = '新对话'
-  private currentCreatedAt: number
-  private activeRun: InternalRun | null = null
-  private failure: PublicFailure | null = null
-  private publishTimer: ReturnType<typeof setTimeout> | null = null
-  private dirtyMessageIds = new Set<string>()
-  private audioResetPending = false
-  private currentDocumentDirty = false
-  private shuttingDown = false
-
-  constructor(private readonly dependencies: ConversationRuntimeDependencies) {
-    this.currentSessionId =
-      dependencies.initialSessionId ?? dependencies.createId('session')
-    this.currentCreatedAt = dependencies.now()
-
-    if (dependencies.initialSessionId) {
-      const loaded = dependencies.sessions.load(dependencies.initialSessionId)
-      if (!(loaded instanceof Promise) && loaded) {
-        this.applySessionDocument(loaded)
+export function createConversationRuntime(deps: ConversationRuntimeDependencies): DesktopConversationRuntime {
+  let manager: SessionManager
+  let run: Run | undefined
+  let legacy: SessionDocument | null = null
+  let closed = false
+  let tail: Promise<unknown> = Promise.resolve()
+  const backgroundController = new AbortController()
+  let backgroundTail: Promise<void> = Promise.resolve()
+  const trustedScopes = new Set<TrustScope>()
+  let approval:
+    | {
+        id: string
+        toolName: string
+        tier?: ApprovalTier
+        trustScope?: TrustScope
+        settle(allowed: boolean, trustSession?: boolean): void
       }
-    }
+    | undefined
+  let state: ConversationSnapshot = {
+    revision: 0, sessionId: 'initial', messages: [], run: null, failure: null,
+    webpageAuthorization: null, toolAuthorization: null, workspacePath: null, legacy: false,
+    trustedScopes: [], sessionChanges: [],
   }
-
-  execute(command: ConversationCommand): Promise<ConversationCommandResult> {
-    if (this.shuttingDown) {
-      return Promise.resolve(this.failedResult(PUBLIC_FAILURES.INVALID_COMMAND))
-    }
-
-    return this.enqueue(async () => this.handleCommand(command))
+  const syncSessionMetadata = () => {
+    state.trustedScopes = [...trustedScopes]
+    state.sessionChanges = legacy || !state.sessionId ? [] : (deps.editSnapshots?.list(state.sessionId) ?? [])
   }
-
-  snapshot(): ConversationSnapshot {
-    return {
-      revision: this.revision,
-      sessionId: this.currentSessionId,
-      messages: cloneMessages(this.currentMessages),
-      run: this.activeRun ? { ...this.activeRun.publicRun } : null,
-      failure: this.failure ? { ...this.failure } : null,
-      webpageAuthorization: this.currentAuthorizationPrompt(),
-    }
-  }
-
-  subscribe(listener: (update: ConversationUpdate) => void): () => void {
-    this.listeners.add(listener)
-    return () => {
-      this.listeners.delete(listener)
-    }
-  }
-
-  async shutdown(): Promise<void> {
-    if (this.shuttingDown) return
-    this.shuttingDown = true
-    await this.enqueue(async () => {
-      await this.cancelActiveRun()
-      this.rejectAllAuthorizations(new ConversationCancelledError())
-      this.flushUpdate()
-    })
-  }
-
-  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.commandTail.then(operation, operation)
-    this.commandTail = result.then(
-      () => undefined,
-      () => undefined,
-    )
-    return result
-  }
-
-  private async handleCommand(
-    command: ConversationCommand,
-  ): Promise<ConversationCommandResult> {
-    switch (command.type) {
-      case 'send':
-        return this.handleSend(command.text)
-      case 'cancel': {
-        const cancellationFailure = await this.cancelActiveRun()
-        return cancellationFailure
-          ? this.failedResult(cancellationFailure)
-          : this.okResult()
-      }
-      case 'switchSession':
-        return this.switchSession(command.sessionId)
-      case 'newSession':
-        return this.newSession()
-      case 'deleteSession':
-        return this.deleteSession(command.sessionId)
-      case 'deleteMessage':
-        return this.deleteMessage(command.messageId)
-      case 'authorizeWebpage':
-        return this.resolveWebpageAuthorization(
-          command.requestId,
-          command.allowed,
-        )
-      default:
-        return this.failedResult(PUBLIC_FAILURES.INVALID_COMMAND)
-    }
-  }
-
-  private async handleSend(text: string): Promise<ConversationCommandResult> {
-    if (typeof text !== 'string') {
-      return this.failedResult(PUBLIC_FAILURES.INVALID_COMMAND)
-    }
-    if (text.length > MAX_MESSAGE_LENGTH) {
-      return this.failedResult(PUBLIC_FAILURES.MESSAGE_TOO_LONG)
-    }
-    if (!text.trim()) {
-      return this.failedResult(PUBLIC_FAILURES.INVALID_COMMAND)
-    }
-
-    if (this.activeRun) {
-      const cancellationFailure = await this.cancelActiveRun()
-      if (cancellationFailure) {
-        return this.failedResult(cancellationFailure)
-      }
-    }
-
-    this.failure = null
-    const previousMessages = cloneMessages(this.currentMessages)
-    const runId = this.dependencies.createId('run')
-    const userMessageId = this.dependencies.createId('message')
-    const assistantMessageId = this.dependencies.createId('message')
-    const startedAt = this.dependencies.now()
-    const userMessage: Message = {
-      id: userMessageId,
-      role: 'user',
-      content: text,
-      timestamp: startedAt,
-      isStreaming: false,
-      finishReason: 'completed',
-    }
-    const assistantMessage: Message = {
-      id: assistantMessageId,
-      role: 'assistant',
-      content: '',
-      timestamp: this.dependencies.now(),
-      isStreaming: true,
-    }
-    this.currentMessages.push(userMessage, assistantMessage)
-    this.currentTitle = defaultTitle(this.currentMessages)
-
-    const controller = new AbortController()
-    const publicRun: ActiveConversationRun = {
-      runId,
-      sessionId: this.currentSessionId,
-      userMessageId,
-      assistantMessageId,
-      phase: 'generating',
-      startedAt,
-    }
-    const settingsSnapshot = Object.freeze({
-      ...(this.dependencies.settingsSnapshot?.() ?? {}),
-    })
-    const internalRun: InternalRun = {
-      publicRun,
-      controller,
-      originMessages: this.currentMessages,
-      originTitle: this.currentTitle,
-      originCreatedAt: this.currentCreatedAt,
-      settingsSnapshot,
-      generationTask: null,
-      speechTasks: new Set(),
-      speechTail: Promise.resolve(),
-      finalized: false,
-    }
-    this.activeRun = internalRun
-    this.markMessagesDirty(userMessageId, assistantMessageId)
-
-    try {
-      await this.saveRunDocument(internalRun)
-    } catch {
-      await this.cancelActiveRun()
-      return this.failedResult(PUBLIC_FAILURES.STORAGE_FAILED)
-    }
-
-    this.publish(true)
-    this.startGeneration(internalRun, text, previousMessages)
-    return this.okResult()
-  }
-
-  private startGeneration(
-    run: InternalRun,
-    text: string,
-    history: Message[],
-  ): void {
-    const contextBase = {
-      runId: run.publicRun.runId,
-      sessionId: run.publicRun.sessionId,
-      userMessageId: run.publicRun.userMessageId,
-      assistantMessageId: run.publicRun.assistantMessageId,
-      text,
-      history: Object.freeze(
-        history.map((message) => Object.freeze(cloneMessage(message))),
-      ),
-      messageIds: {
-        user: run.publicRun.userMessageId,
-        assistant: run.publicRun.assistantMessageId,
-      },
-      settingsSnapshot: run.settingsSnapshot,
-      rootAbortSignal: run.controller.signal,
-    }
-    freezeRunContext(contextBase)
-
-    const context: RunContext = Object.freeze({
-      ...contextBase,
-      emitToken: (token: string) => this.handleToken(run, token),
-      emitTool: (update: RuntimeToolUpdate) => this.handleTool(run, update),
-      setPhase: (phase: ConversationRunPhase) => this.setRunPhase(run, phase),
-      emitSentence: (sentence: string) => this.handleSentence(run, sentence),
-      waitForSpeech: () => this.waitForSpeech(run),
-      requestWebpageAuthorization: (url: string) =>
-        this.requestWebpageAuthorization(run, url),
-    })
-
-    let task: Promise<string | void>
-    try {
-      task = Promise.resolve(this.dependencies.generate(context))
-    } catch (error) {
-      task = Promise.reject(
-        error instanceof Error ? error : new Error('Generation failed'),
-      )
-    }
-    run.generationTask = task
-
-    void task.then(
-      (content) => {
-        void this.enqueue(async () => {
-          await this.completeRun(run, content)
-        })
-      },
-      (error: unknown) => {
-        void this.enqueue(async () => {
-          await this.failRun(run, error)
-        })
-      },
-    )
-  }
-
-  private handleToken(run: InternalRun, token: string): void {
-    if (!this.isLive(run) || typeof token !== 'string' || token.length === 0) {
-      return
-    }
-    const assistant = this.findRunAssistant(run)
-    if (!assistant) return
-    assistant.content += token
-    this.markMessagesDirty(assistant.id)
-    this.publish()
-  }
-
-  private handleTool(run: InternalRun, update: RuntimeToolUpdate): void {
-    if (!this.isLive(run)) return
-    const assistant = this.findRunAssistant(run)
-    if (!assistant) return
-    const existingIndex =
-      assistant.toolCalls?.findIndex((tool) => tool.id === update.id) ?? -1
-    const nextTool = {
-      id: update.id,
-      name: update.name,
-      arguments: update.arguments ?? {},
-      result: update.result,
-      status: update.status,
-    }
-    if (!assistant.toolCalls) assistant.toolCalls = []
-    if (existingIndex >= 0) assistant.toolCalls[existingIndex] = nextTool
-    else assistant.toolCalls.push(nextTool)
-    run.publicRun.phase = 'tool'
-    this.markMessagesDirty(assistant.id)
-    this.publish()
-  }
-
-  private setRunPhase(
-    run: InternalRun,
-    phase: ConversationRunPhase,
-  ): void {
-    if (!this.isLive(run)) return
-    run.publicRun.phase = phase
-    this.publish()
-  }
-
-  private handleSentence(run: InternalRun, sentence: string): void {
-    if (!this.isLive(run) || !sentence.trim()) return
-    run.publicRun.phase = 'tts'
-    const speechTask = run.speechTail
-      .catch((error: unknown) => {
-        if (isConversationCancelled(error)) throw error
-      })
-      .then(async () => {
-        if (!this.isLive(run)) throw new ConversationCancelledError()
-        await this.dependencies.speak({
-          runId: run.publicRun.runId,
-          sessionId: run.publicRun.sessionId,
-          text: sentence,
-          signal: run.controller.signal,
-          settingsSnapshot: run.settingsSnapshot,
-        })
-      })
-    run.speechTasks.add(speechTask)
-    run.speechTail = speechTask
-    void speechTask.then(
-      () => run.speechTasks.delete(speechTask),
-      () => run.speechTasks.delete(speechTask),
-    )
-    this.publish()
-  }
-
-  private async waitForSpeech(run: InternalRun): Promise<void> {
-    if (!this.isLive(run)) throw new ConversationCancelledError()
-    try {
-      await run.speechTail
-      if (!this.isLive(run)) throw new ConversationCancelledError()
-    } catch (error) {
-      if (
-        run.controller.signal.aborted
-        || isConversationCancelled(error)
-      ) {
-        throw new ConversationCancelledError()
-      }
-      // TTS is optional. A synthesis failure must not discard a text reply.
-    }
-  }
-
-  private async completeRun(
-    run: InternalRun,
-    returnedContent: string | void,
-  ): Promise<void> {
-    if (!this.isLive(run)) return
-    const assistant = this.findRunAssistant(run)
-    if (!assistant) return
-    if (typeof returnedContent === 'string' && returnedContent.length > 0) {
-      assistant.content = returnedContent
-    }
-    assistant.isStreaming = false
-    assistant.finishReason = 'completed'
-    run.finalized = true
-    this.activeRun = null
-    this.rejectRunAuthorizations(run.publicRun.runId)
-    this.markMessagesDirty(assistant.id)
-
-    try {
-      await this.saveRunDocument(run)
-    } catch {
-      assistant.finishReason = 'failed'
-      this.failure = { ...PUBLIC_FAILURES.STORAGE_FAILED }
-      if (run.publicRun.sessionId === this.currentSessionId) {
-        this.currentDocumentDirty = true
-      }
-    }
-    this.publish(true)
-  }
-
-  private async failRun(run: InternalRun, error: unknown): Promise<void> {
-    if (!this.isLive(run)) return
-    if (isConversationCancelled(error) || run.controller.signal.aborted) {
-      await this.finalizeCancelledRun(run)
-      return
-    }
-
-    const assistant = this.findRunAssistant(run)
-    if (!assistant) return
-    assistant.isStreaming = false
-    assistant.finishReason = 'failed'
-    run.finalized = true
-    this.activeRun = null
-    this.rejectRunAuthorizations(run.publicRun.runId)
-    this.failure = { ...PUBLIC_FAILURES.GENERATION_FAILED }
-    this.markMessagesDirty(assistant.id)
-    try {
-      await this.saveRunDocument(run)
-    } catch {
-      this.failure = { ...PUBLIC_FAILURES.STORAGE_FAILED }
-      if (run.publicRun.sessionId === this.currentSessionId) {
-        this.currentDocumentDirty = true
-      }
-    }
-    this.publish(true)
-  }
-
-  private async cancelActiveRun(): Promise<PublicFailure | null> {
-    const run = this.activeRun
-    if (!run) return null
-    run.publicRun.phase = 'cancelling'
-    run.controller.abort(new ConversationCancelledError())
-    this.rejectRunAuthorizations(run.publicRun.runId)
-    this.dependencies.onAudioReset?.(run.publicRun.runId)
-    this.audioResetPending = true
-    const persistenceFailure = await this.finalizeCancelledRun(run)
-
-    const generationTask = run.generationTask
-    if (generationTask) {
-      const timeoutMs = this.dependencies.cancellationTimeoutMs ?? 2_000
-      await Promise.race([
-        generationTask.catch(() => undefined),
-        new Promise<void>((resolve) => {
-          setTimeout(resolve, timeoutMs)
-        }),
-      ])
-    }
-    return persistenceFailure
-  }
-
-  private async finalizeCancelledRun(
-    run: InternalRun,
-  ): Promise<PublicFailure | null> {
-    if (run.finalized) return null
-    const assistant = this.findRunAssistant(run)
-    if (assistant) {
-      assistant.isStreaming = false
-      assistant.finishReason = 'cancelled'
-      this.markMessagesDirty(assistant.id)
-    }
-    run.finalized = true
-    if (this.activeRun === run) this.activeRun = null
-    try {
-      await this.saveRunDocument(run)
-    } catch {
-      this.failure = { ...PUBLIC_FAILURES.STORAGE_FAILED }
-      if (run.publicRun.sessionId === this.currentSessionId) {
-        this.currentDocumentDirty = true
-      }
-      this.publish(true)
-      return { ...PUBLIC_FAILURES.STORAGE_FAILED }
-    }
-    this.publish(true)
-    return null
-  }
-
-  private async switchSession(
-    sessionId: string,
-  ): Promise<ConversationCommandResult> {
-    if (typeof sessionId !== 'string' || !sessionId) {
-      return this.failedResult(PUBLIC_FAILURES.INVALID_COMMAND)
-    }
-    const cancellationFailure = await this.cancelActiveRun()
-    if (cancellationFailure) return this.failedResult(cancellationFailure)
-    const pendingFailure = await this.persistPendingCurrentDocument()
-    if (pendingFailure) return this.failedResult(pendingFailure)
-    let document: SessionDocument | null
-    try {
-      document = await this.dependencies.sessions.load(sessionId)
-    } catch {
-      return this.failedResult(PUBLIC_FAILURES.STORAGE_FAILED)
-    }
-    if (!document) {
-      return this.failedResult(PUBLIC_FAILURES.SESSION_NOT_FOUND)
-    }
-    this.currentSessionId = sessionId
-    this.applySessionDocument(document)
-    this.failure = null
-    this.publish(true)
-    return this.okResult()
-  }
-
-  private async newSession(): Promise<ConversationCommandResult> {
-    const cancellationFailure = await this.cancelActiveRun()
-    if (cancellationFailure) return this.failedResult(cancellationFailure)
-    const pendingFailure = await this.persistPendingCurrentDocument()
-    if (pendingFailure) return this.failedResult(pendingFailure)
-    this.currentSessionId = this.dependencies.createId('session')
-    this.currentMessages = []
-    this.currentTitle = '新对话'
-    this.currentCreatedAt = this.dependencies.now()
-    this.failure = null
-    this.publish(true)
-    return this.okResult()
-  }
-
-  private async deleteSession(
-    sessionId: string,
-  ): Promise<ConversationCommandResult> {
-    if (typeof sessionId !== 'string' || !sessionId) {
-      return this.failedResult(PUBLIC_FAILURES.INVALID_COMMAND)
-    }
-    if (sessionId === this.currentSessionId) {
-      const cancellationFailure = await this.cancelActiveRun()
-      if (cancellationFailure) return this.failedResult(cancellationFailure)
-    }
-    try {
-      await this.dependencies.sessions.delete(sessionId)
-    } catch {
-      return this.failedResult(PUBLIC_FAILURES.STORAGE_FAILED)
-    }
-    if (sessionId === this.currentSessionId) {
-      this.currentSessionId = this.dependencies.createId('session')
-      this.currentMessages = []
-      this.currentTitle = '新对话'
-      this.currentCreatedAt = this.dependencies.now()
-    }
-    this.failure = null
-    this.publish(true)
-    return this.okResult()
-  }
-
-  private async deleteMessage(
-    messageId: string,
-  ): Promise<ConversationCommandResult> {
-    if (typeof messageId !== 'string' || !messageId) {
-      return this.failedResult(PUBLIC_FAILURES.INVALID_COMMAND)
-    }
-    if (
-      this.activeRun
-      && (
-        this.activeRun.publicRun.userMessageId === messageId
-        || this.activeRun.publicRun.assistantMessageId === messageId
-      )
-    ) {
-      const cancellationFailure = await this.cancelActiveRun()
-      if (cancellationFailure) return this.failedResult(cancellationFailure)
-    }
-    const messageIndex = this.currentMessages.findIndex(
-      (message) => message.id === messageId,
-    )
-    if (messageIndex >= 0) this.currentMessages.splice(messageIndex, 1)
-    this.currentTitle = defaultTitle(this.currentMessages)
-    if (this.activeRun) this.activeRun.originTitle = this.currentTitle
-    this.currentDocumentDirty = true
-    try {
-      await this.saveCurrentDocument()
-    } catch {
-      return this.failedResult(PUBLIC_FAILURES.STORAGE_FAILED)
-    }
-    this.publish(true)
-    return this.okResult()
-  }
-
-  private requestWebpageAuthorization(
-    run: InternalRun,
-    url: string,
-  ): Promise<void> {
-    if (!this.isLive(run)) {
-      return Promise.reject(new ConversationCancelledError())
-    }
-    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) {
-      return Promise.reject(new Error('Invalid webpage URL'))
-    }
-
-    const requestId = this.dependencies.createId('authorization')
-    const timeoutMs = this.dependencies.authorizationTimeoutMs ?? 60_000
-    const prompt: WebpageAuthorizationPrompt = {
-      requestId,
-      runId: run.publicRun.runId,
-      url,
-      expiresAt: this.dependencies.now() + timeoutMs,
-    }
-
-    return new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pendingAuthorizations.delete(requestId)
-        reject(new Error(PUBLIC_FAILURES.WEBPAGE_DENIED.message))
-        if (this.isLive(run)) {
-          run.publicRun.phase = 'tool'
-          this.publish(true)
+  const scheduleBackground = (work: (signal: AbortSignal) => Promise<void>): void => {
+    if (closed || backgroundController.signal.aborted) return
+    backgroundTail = backgroundTail.then(async () => {
+      if (closed || backgroundController.signal.aborted) return
+      try {
+        await work(backgroundController.signal)
+      } catch (error) {
+        if (!backgroundController.signal.aborted && !isConversationCancelled(error)) {
+          console.warn('[ConversationRuntime] Background post-turn task failed:', error)
         }
-      }, timeoutMs)
-      this.pendingAuthorizations.set(requestId, {
-        prompt,
-        resolve,
-        reject,
-        timer,
-      })
-      run.publicRun.phase = 'authorizing'
-      this.publish(true)
-    })
-  }
-
-  private resolveWebpageAuthorization(
-    requestId: string,
-    allowed: boolean,
-  ): ConversationCommandResult {
-    const pending = this.pendingAuthorizations.get(requestId)
-    if (!pending) {
-      return this.failedResult(PUBLIC_FAILURES.INVALID_COMMAND)
-    }
-    this.pendingAuthorizations.delete(requestId)
-    clearTimeout(pending.timer)
-    if (allowed) pending.resolve()
-    else pending.reject(new Error(PUBLIC_FAILURES.WEBPAGE_DENIED.message))
-    if (
-      this.activeRun
-      && this.activeRun.publicRun.runId === pending.prompt.runId
-    ) {
-      this.activeRun.publicRun.phase = 'tool'
-    }
-    this.publish(true)
-    return this.okResult()
-  }
-
-  private rejectRunAuthorizations(runId: string): void {
-    for (const [requestId, pending] of this.pendingAuthorizations) {
-      if (pending.prompt.runId !== runId) continue
-      clearTimeout(pending.timer)
-      pending.reject(new ConversationCancelledError())
-      this.pendingAuthorizations.delete(requestId)
-    }
-  }
-
-  private rejectAllAuthorizations(error: Error): void {
-    for (const pending of this.pendingAuthorizations.values()) {
-      clearTimeout(pending.timer)
-      pending.reject(error)
-    }
-    this.pendingAuthorizations.clear()
-  }
-
-  private currentAuthorizationPrompt(): WebpageAuthorizationPrompt | null {
-    const runId = this.activeRun?.publicRun.runId
-    if (!runId) return null
-    for (const pending of this.pendingAuthorizations.values()) {
-      if (pending.prompt.runId === runId) return { ...pending.prompt }
-    }
-    return null
-  }
-
-  private isLive(run: InternalRun): boolean {
-    return (
-      !run.finalized
-      && this.activeRun === run
-      && !run.controller.signal.aborted
-    )
-  }
-
-  private findRunAssistant(run: InternalRun): Message | undefined {
-    return run.originMessages.find(
-      (message) => message.id === run.publicRun.assistantMessageId,
-    )
-  }
-
-  private async saveRunDocument(run: InternalRun): Promise<void> {
-    await this.dependencies.sessions.save(run.publicRun.sessionId, {
-      title: run.originTitle,
-      messages: cloneMessages(run.originMessages),
-      createdAt: run.originCreatedAt,
-      updatedAt: this.dependencies.now(),
-    })
-    if (
-      run.publicRun.sessionId === this.currentSessionId
-      && run.originMessages === this.currentMessages
-    ) {
-      this.currentDocumentDirty = false
-    }
-  }
-
-  private async saveCurrentDocument(): Promise<void> {
-    await this.dependencies.sessions.save(this.currentSessionId, {
-      title: this.currentTitle,
-      messages: cloneMessages(this.currentMessages),
-      createdAt: this.currentCreatedAt,
-      updatedAt: this.dependencies.now(),
-    })
-    this.currentDocumentDirty = false
-  }
-
-  private async persistPendingCurrentDocument(): Promise<PublicFailure | null> {
-    if (!this.currentDocumentDirty) return null
-    try {
-      await this.saveCurrentDocument()
-      return null
-    } catch {
-      this.failure = { ...PUBLIC_FAILURES.STORAGE_FAILED }
-      return { ...PUBLIC_FAILURES.STORAGE_FAILED }
-    }
-  }
-
-  private applySessionDocument(document: SessionDocument): void {
-    this.currentMessages = cloneMessages(document.messages).map((message) => {
-      if (!message.isStreaming) return message
-      return {
-        ...message,
-        isStreaming: false,
-        finishReason: message.finishReason ?? 'cancelled',
       }
     })
-    this.currentTitle = document.title || defaultTitle(this.currentMessages)
-    this.currentCreatedAt = document.createdAt || this.dependencies.now()
   }
-
-  private markMessagesDirty(...messageIds: string[]): void {
-    for (const messageId of messageIds) this.dirtyMessageIds.add(messageId)
-  }
-
-  private publish(immediate = false): void {
-    this.revision += 1
-    if (immediate) {
-      this.flushUpdate()
-      return
-    }
-    if (this.publishTimer) return
-    this.publishTimer = setTimeout(
-      () => this.flushUpdate(),
-      this.dependencies.updateIntervalMs ?? 33,
-    )
-  }
-
-  private flushUpdate(): void {
-    if (this.publishTimer) {
-      clearTimeout(this.publishTimer)
-      this.publishTimer = null
-    }
-    if (this.listeners.size === 0) {
-      this.dirtyMessageIds.clear()
-      this.audioResetPending = false
-      return
-    }
-    const snapshot = this.snapshot()
-    const dirty = this.dirtyMessageIds
-    const messageUpserts = snapshot.messages.filter((message) =>
-      dirty.has(message.id),
-    )
+  const listeners = new Set<(update: ConversationUpdate) => void>()
+  const snapshot = () => structuredClone(state)
+  const publish = (terminal = false, runId: string | null = run?.id ?? null) => {
+    state.revision++
+    const current = snapshot()
     const update: ConversationUpdate = {
-      revision: snapshot.revision,
-      runId: snapshot.run?.runId ?? null,
-      sessionId: snapshot.sessionId,
-      phase: snapshot.run?.phase ?? 'idle',
-      snapshot,
-      messageUpserts,
-      terminal: snapshot.run === null,
-      ...(this.audioResetPending ? { audioReset: true } : {}),
+      revision: current.revision, runId, sessionId: current.sessionId,
+      phase: current.run?.phase ?? 'idle', snapshot: current,
+      messageUpserts: current.messages, terminal,
     }
-    this.dirtyMessageIds.clear()
-    this.audioResetPending = false
-    for (const listener of this.listeners) listener(update)
+    for (const listener of listeners) listener(update)
   }
-
-  private okResult(): ConversationCommandResult {
-    return {
-      ok: true,
-      snapshot: this.snapshot(),
+  const project = () => {
+    state.messages = legacy ? structuredClone(legacy.messages)
+      : projectSession(manager.getBranch(), run?.live, Boolean(run), run?.updates)
+  }
+  const select = (next: SessionManager) => {
+    trustedScopes.clear()
+    manager = next
+    legacy = null
+    const sessionId = manager.getSessionId()
+    state = { ...state, sessionId, ...deps.sessions.metadata(manager),
+      legacy: false, failure: null, run: null, toolAuthorization: null, webpageAuthorization: null }
+    syncSessionMetadata()
+    project()
+  }
+  const ready = deps.sessions.create().then(next => { select(next); publish() })
+  const result = (ok = true): ConversationCommandResult => ({ ok, snapshot: snapshot(), ...(state.failure ? { failure: state.failure } : {}) })
+  const fail = (code: PublicFailure['code'], message: string) => {
+    state.failure = { code, message }; publish(); return result(false)
+  }
+  const cancel = async () => {
+    const current = run
+    if (!current) return
+    state.run!.phase = 'cancelling'
+    current.controller.abort(new ConversationCancelledError())
+    approval?.settle(false)
+    current.hooks?.reset?.()
+    deps.onSpeechReset?.(current.id)
+    publish(false, current.id)
+    await current.session?.abort()
+    await current.task
+  }
+  const authorize: DesktopSessionOptions['authorize'] = (input, signal) => {
+    const current = run
+    if (!current || current.controller.signal.aborted || signal?.aborted) throw new ConversationCancelledError()
+    const id = randomUUID()
+    const expiresAt = Date.now() + (deps.authorizationTimeoutMs ?? 180_000)
+    return new Promise<boolean>(resolve => {
+      const abort = () => settle(false)
+      const settle = (allowed: boolean, trustSession = false) => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', abort)
+        current.controller.signal.removeEventListener('abort', abort)
+        if (approval?.id === id) {
+          const activeApproval = approval
+          approval = undefined
+          if (
+            allowed
+            && trustSession
+            && activeApproval.tier === 'session_trustable'
+            && activeApproval.trustScope
+          ) {
+            trustedScopes.add(activeApproval.trustScope)
+            syncSessionMetadata()
+          }
+          state.toolAuthorization = null; state.webpageAuthorization = null
+          if (state.run) state.run.phase = 'tool'
+          publish()
+        }
+        resolve(allowed)
+      }
+      const timer = setTimeout(() => settle(false), Math.max(0, expiresAt - Date.now()))
+      approval = {
+        id,
+        toolName: input.name,
+        tier: input.tier,
+        trustScope: input.trustScope,
+        settle,
+      }
+      signal?.addEventListener('abort', abort, { once: true })
+      current.controller.signal.addEventListener('abort', abort, { once: true })
+      if (input.name === 'open_webpage') {
+        state.webpageAuthorization = { requestId: id, runId: current.id, url: input.url ?? '', expiresAt }
+      } else {
+        state.toolAuthorization = {
+          requestId: id,
+          runId: current.id,
+          toolCallId: input.toolCallId,
+          command: input.command ?? (input.path ? `${input.name} ${input.path}` : input.name),
+          cwd: input.cwd,
+          expiresAt,
+          tier: input.tier,
+          trustScope: input.trustScope,
+          origin: input.origin,
+          toolName: input.name,
+          path: input.path,
+          ...(input.argsSummary !== undefined ? { argsSummary: input.argsSummary } : {}),
+        }
+      }
+      state.run!.phase = 'authorizing'
+      publish()
+    })
+  }
+  const onEvent = (current: Run, event: AgentSessionEvent) => {
+    if (run !== current) return
+    if (event.type === 'message_start' || event.type === 'message_update') {
+      current.live = event.message
+      if (
+        event.message.role === 'assistant'
+        && event.type === 'message_update'
+        && event.assistantMessageEvent.type === 'text_delta'
+      ) {
+        current.hooks?.onText?.(event.assistantMessageEvent.delta)
+      }
     }
-  }
-
-  private failedResult(failure: PublicFailure): ConversationCommandResult {
-    this.failure = { ...failure }
-    this.publish(true)
-    return {
-      ok: false,
-      snapshot: this.snapshot(),
-      failure: { ...failure },
+    if (event.type === 'message_end') current.live = undefined
+    if (event.type === 'tool_execution_start') {
+      current.hadToolUse = true
+      state.run!.phase = 'tool'
+      current.updates.set(event.toolCallId, { status: 'running' })
     }
+    if (event.type === 'tool_execution_update') {
+      const partial = event.partialResult as { content?: Array<{ type: string; text?: string }> }
+      current.updates.set(event.toolCallId, { status: 'running', result: partial.content?.map(block => block.text ?? '').join('').slice(-50_000) })
+    }
+    if (event.type === 'tool_execution_end') {
+      current.updates.delete(event.toolCallId)
+      state.run!.phase = 'generating'
+      syncSessionMetadata()
+    }
+    project()
+    if ((event.type === 'message_start' || event.type === 'message_update') && event.message.role === 'assistant') {
+      const assistant = [...state.messages].reverse().find(message => message.role === 'assistant' && message.isStreaming)
+        ?? [...state.messages].reverse().find(message => message.role === 'assistant')
+      if (assistant) state.run!.assistantMessageId = assistant.id
+    }
+    publish()
   }
-}
-
-export function createConversationRuntime(
-  dependencies: ConversationRuntimeDependencies,
-): ConversationRuntime {
-  return new ConversationRuntimeImpl(dependencies)
+  const begin = (request: ConversationTurnRequest): ConversationCommandResult => {
+    if (closed || run) return fail('INVALID_COMMAND', '请先停止当前任务。')
+    if (!request.prompt.trim() || request.prompt.length > MAX_MESSAGE_LENGTH) return fail('MESSAGE_TOO_LONG', '请输入 1–8000 个字符。')
+    if (legacy) return fail('INVALID_COMMAND', '旧历史为只读，请先导入为新会话。')
+    const settings = Object.freeze({ ...deps.settingsSnapshot() })
+    if (request.origin === 'proactive' && settings.focusMode) return fail('INVALID_COMMAND', '专注模式下已暂停主动对话。')
+    const snapshotImage = request.snapshotToken ? (deps.snapshots?.consume(request.snapshotToken) ?? null) : null
+    const ephemeralImages = snapshotImage ? [snapshotImage] : undefined
+    const visibleUserText = snapshotImage
+      ? `${request.visibleUserText ?? request.prompt}\n[已附带桌面截图]`
+      : request.visibleUserText
+    const current: Run = { id: randomUUID(), controller: new AbortController(), hadToolUse: false, updates: new Map() }
+    run = current
+    state.failure = null
+    state.model = selectedModel(settings).id
+    state.run = { runId: current.id, sessionId: state.sessionId, assistantMessageId: '', origin: request.origin, phase: 'generating', startedAt: Date.now() }
+    const history = structuredClone(state.messages)
+    publish()
+    current.task = (async () => {
+      let unsubscribe: (() => void) | undefined
+      let extensions: PreparedExtensions | undefined
+      let responseText = ''
+      let turnFailed = false
+      let turnCancelled = false
+      try {
+        const signal = current.controller.signal
+        current.hooks = await deps.prepareCompanion?.({
+          runId: current.id, text: request.prompt, origin: request.origin, history,
+          workspacePath: state.workspacePath ?? null, focusMode: settings.focusMode,
+          settings, signal,
+        })
+        signal.throwIfAborted()
+        if (request.origin !== 'proactive' && deps.prepareExtensions) {
+          extensions = await deps.prepareExtensions({
+            workspacePath: state.workspacePath ?? null,
+            settings,
+            signal,
+          })
+          signal.throwIfAborted()
+        }
+        current.session = await (deps.createSession ?? createDesktopSession)({
+          manager, agentDir: deps.sessions.agentDir, workspacePath: state.workspacePath ?? null,
+          settings, signal, systemPrompt: current.hooks?.systemPrompt,
+          extraSystemPrompts: extensions?.extraSystemPrompts,
+          extraTools: extensions?.extraTools,
+          proactive: request.origin === 'proactive', origin: request.origin,
+          ephemeralImages, trustedScopes, editSnapshots: deps.editSnapshots,
+          sessionId: state.sessionId, web: deps.web(settings), authorize,
+        })
+        signal.throwIfAborted()
+        unsubscribe = current.session.subscribe(event => onEvent(current, event))
+        manager.appendCustomEntry('furina-turn', { runId: current.id, origin: request.origin, visibleUserText })
+        if (!manager.getSessionName()) manager.appendSessionInfo(visibleUserText?.slice(0, 40) || request.prompt.slice(0, 40))
+        await current.session.prompt(request.prompt, { expandPromptTemplates: false })
+        signal.throwIfAborted()
+        const last = [...current.session.messages].reverse().find(message => message.role === 'assistant')
+        if (last?.role === 'assistant' && last.stopReason === 'error') throw new Error('MODEL_REQUEST_FAILED')
+        responseText = last?.role === 'assistant'
+          ? last.content.filter(block => block.type === 'text').map(block => block.text).join('')
+          : ''
+      } catch (error) {
+        if (current.controller.signal.aborted || isConversationCancelled(error)) {
+          turnCancelled = true
+        } else {
+          turnFailed = true
+          state.failure = mapGenerationFailure(error)
+        }
+      } finally {
+        unsubscribe?.()
+        current.session?.dispose()
+        try {
+          await extensions?.dispose?.()
+        } catch (error) {
+          console.warn('[ConversationRuntime] Failed to dispose extensions:', error)
+        }
+        current.live = undefined
+        approval?.settle(false)
+        try {
+          manager.appendCustomEntry('furina-run-end', { runId: current.id,
+            outcome: current.controller.signal.aborted ? 'cancelled' : state.failure ? 'failed' : 'completed' })
+        } catch {
+          state.failure = { code: 'STORAGE_FAILED', message: '会话保存失败，请检查磁盘空间与权限。' }
+        }
+        const hooks = current.hooks
+        const hadToolUse = current.hadToolUse
+        run = undefined
+        state.run = null
+        syncSessionMetadata()
+        project()
+        publish(true, current.id)
+        if (!turnCancelled && !turnFailed && !closed && responseText.trim()) {
+          deps.onSpeechText?.(
+            current.id,
+            responseText,
+            AbortSignal.any([current.controller.signal, backgroundController.signal]),
+          )
+        }
+        if (hooks && !turnCancelled && !closed) {
+          scheduleBackground(bgSignal =>
+            hooks.finish(responseText, { hadToolUse, turnFailed, signal: bgSignal }),
+          )
+        }
+      }
+    })()
+    return result()
+  }
+  const handle = async (command: ConversationCommand) => {
+    await ready
+    if (closed) return result(false)
+    if (command.type === 'send') {
+      return begin({
+        origin: command.origin ?? 'text',
+        prompt: command.text,
+        visibleUserText: command.text,
+        snapshotToken: command.snapshotToken,
+      })
+    }
+    await cancel()
+    try {
+      if (command.type === 'newSession') {
+        select(await deps.sessions.create(command.workspacePath ?? null))
+      } else if (command.type === 'switchSession') {
+        if (command.sessionId.startsWith('chat_')) {
+          const document = deps.legacy?.load(command.sessionId)
+          if (!document) return fail('SESSION_NOT_FOUND', '找不到该历史。')
+          trustedScopes.clear()
+          legacy = document
+          state = { ...state, sessionId: command.sessionId, workspacePath: null, legacy: true, failure: null }
+          syncSessionMetadata()
+          project()
+        } else select(await deps.sessions.open(command.sessionId))
+      } else if (command.type === 'importLegacy') {
+        const document = deps.legacy?.load(command.sessionId)
+        if (!document) return fail('SESSION_NOT_FOUND', '找不到该历史。')
+        const next = await deps.sessions.create(null)
+        deps.sessions.importText(next, document.messages)
+        next.appendSessionInfo(document.title)
+        select(next)
+      } else if (command.type === 'deleteSession') {
+        if (command.sessionId.startsWith('chat_')) return fail('INVALID_COMMAND', '旧历史为只读。')
+        await deps.sessions.delete(command.sessionId)
+        await deps.editSnapshots?.clearSession(command.sessionId)
+        if (command.sessionId === state.sessionId) select(await deps.sessions.create())
+      }
+      publish(); return result()
+    } catch { return fail('SESSION_NOT_FOUND', '无法打开会话或工作区，请检查路径与权限。') }
+  }
+  const enqueue = <T>(work: () => Promise<T>) => {
+    const task = tail.then(work, work)
+    tail = task.catch(() => undefined)
+    return task
+  }
+  return {
+    snapshot,
+    execute(command) {
+      if (command.type === 'authorizeWebpage') {
+        if (approval?.id === command.requestId && approval.toolName === 'open_webpage') {
+          approval.settle(command.allowed, false)
+        }
+        return Promise.resolve(result())
+      }
+      if (command.type === 'authorizeTool') {
+        if (approval?.id === command.requestId && approval.toolName !== 'open_webpage') {
+          approval.settle(command.allowed, command.trustSession)
+        }
+        return Promise.resolve(result())
+      }
+      if (command.type === 'cancel') return cancel().then(() => result())
+      return enqueue(() => handle(command))
+    },
+    startTurn: request => enqueue(async () => { await ready; return begin(request) }),
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
+    async listSessions() { await ready; return [...await deps.sessions.list(), ...(deps.legacy?.list() ?? []).map(row => ({ ...row, legacy: true }))].sort((a, b) => b.updatedAt - a.updatedAt) },
+    async listSessionChanges() {
+      await ready
+      if (legacy) return []
+      return deps.editSnapshots?.list(state.sessionId) ?? []
+    },
+    revertSessionChange(changeId) {
+      return enqueue(async () => {
+        await ready
+        if (closed || run) throw new Error('SESSION_BUSY')
+        if (legacy || !state.workspacePath || !deps.editSnapshots) {
+          throw new Error('REVERT_UNAVAILABLE')
+        }
+        const reverted = await deps.editSnapshots.revert(state.sessionId, state.workspacePath, changeId)
+        syncSessionMetadata()
+        publish()
+        return reverted
+      })
+    },
+    async captureDesktopSnapshot(mode = 'screen') {
+      if (closed || !deps.snapshots) return null
+      try {
+        return await deps.snapshots.capture(mode)
+      } catch (error) {
+        const code = error instanceof Error ? error.message : ''
+        if (code === 'CLIPBOARD_IMAGE_EMPTY' || code === 'DESKTOP_SNAPSHOT_EMPTY') return null
+        throw error
+      }
+    },
+    clearDesktopSnapshot(token) {
+      deps.snapshots?.clear(token)
+      return Promise.resolve()
+    },
+    async shutdown() {
+      closed = true
+      backgroundController.abort(new ConversationCancelledError())
+      await ready
+      await cancel()
+      await tail
+      await backgroundTail
+      listeners.clear()
+      deps.snapshots?.dispose()
+      await deps.editSnapshots?.dispose()
+    },
+  }
 }

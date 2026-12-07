@@ -1,8 +1,43 @@
 import React, { useEffect, useRef, useCallback } from 'react'
 import Live2DAvatar from '../components/avatar/Live2DAvatar'
 import { useMascotState } from './hooks/useMascotState'
-import { useTTS } from '../hooks/useTTS'
-import type { Expression } from '../../shared/types'
+import type { MascotStatusBubble } from '../../shared/conversation'
+
+const BUBBLE_TONE_STYLES: Record<
+  MascotStatusBubble['tone'],
+  { background: string; border: string; color: string; dot: string }
+> = {
+  idle: {
+    background: 'rgba(15, 23, 42, 0.82)',
+    border: '1px solid rgba(148, 163, 184, 0.35)',
+    color: '#f1f5f9',
+    dot: '#94a3b8',
+  },
+  working: {
+    background: 'rgba(15, 23, 42, 0.86)',
+    border: '1px solid rgba(56, 189, 248, 0.5)',
+    color: '#e0f2fe',
+    dot: '#38bdf8',
+  },
+  approval: {
+    background: 'rgba(15, 23, 42, 0.9)',
+    border: '1px solid rgba(245, 158, 11, 0.7)',
+    color: '#fef3c7',
+    dot: '#f59e0b',
+  },
+  done: {
+    background: 'rgba(15, 23, 42, 0.84)',
+    border: '1px solid rgba(52, 211, 153, 0.5)',
+    color: '#d1fae5',
+    dot: '#34d399',
+  },
+  error: {
+    background: 'rgba(15, 23, 42, 0.9)',
+    border: '1px solid rgba(244, 63, 94, 0.65)',
+    color: '#ffe4e6',
+    dot: '#f43f5e',
+  },
+}
 
 const DRAG_THRESHOLD = 6
 const RESIZE_THROTTLE_MS = 50
@@ -11,11 +46,7 @@ const MIN_HEIGHT = 450
 const LEAVE_RESTORE_DELAY_MS = 180
 
 const App: React.FC = () => {
-  const { expression, isStreaming } = useMascotState()
-  const { isPlaying, analyserNode } = useTTS()
-
-  // TTS 播放时覆写表情为 talking
-  const effectiveExpression: Expression = isPlaying ? 'talking' : expression
+  const { expression, isStreaming, mouthLevel, statusBubble } = useMascotState()
 
   const resizeModeRef = useRef(false)
   const isInteractiveRef = useRef(false)
@@ -155,6 +186,11 @@ const App: React.FC = () => {
       const state = interactionRef.current
       if (!state) return
 
+      const isPointerRelease =
+        e?.type === 'pointerup' || e?.type === 'mouseup'
+      const isCleanLeftClick =
+        isPointerRelease && !state.moved && state.mode === 'move'
+
       if (state.mode === 'move') {
         window.api.mascotDrag({
           action: 'end',
@@ -169,6 +205,10 @@ const App: React.FC = () => {
         try { (e.target as HTMLElement).releasePointerCapture?.(state.pointerId) } catch { /* noop */ }
       }
       interactionRef.current = null
+
+      if (isCleanLeftClick) {
+        window.api.openQuickBar()
+      }
 
       scheduleLeaveRestore()
     }
@@ -213,12 +253,56 @@ const App: React.FC = () => {
     }
   }, [setInteractive, cancelLeaveRestore, scheduleLeaveRestore])
 
+  const bubbleTone = statusBubble ? BUBBLE_TONE_STYLES[statusBubble.tone] : null
+
   return (
     <div style={{ position: 'fixed', inset: 0, overflow: 'hidden', background: 'transparent' }}>
+      {statusBubble && bubbleTone && (
+        <div
+          style={{
+            position: 'absolute',
+            top: 16,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 20,
+            pointerEvents: 'none',
+            maxWidth: '82%',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '6px 12px',
+            borderRadius: 14,
+            background: bubbleTone.background,
+            border: bubbleTone.border,
+            color: bubbleTone.color,
+            fontSize: 12,
+            lineHeight: 1.35,
+            fontFamily: '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif',
+            backdropFilter: 'blur(8px)',
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.28)',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+        >
+          <span
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: '50%',
+              background: bubbleTone.dot,
+              flexShrink: 0,
+            }}
+          />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {statusBubble.text}
+          </span>
+        </div>
+      )}
       <Live2DAvatar
-        expression={effectiveExpression}
+        expression={expression}
         isStreaming={isStreaming}
-        audioAnalyser={analyserNode}
+        mouthLevel={mouthLevel}
         trackMouse
       />
     </div>

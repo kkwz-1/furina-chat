@@ -1,26 +1,89 @@
-import type { Message, ToolCall } from './types'
+import type { Message } from './types'
 
 export const MAX_MESSAGE_LENGTH = 8_000
+
+export interface AgentSessionSummary {
+  id: string
+  title: string
+  messageCount: number
+  createdAt: number
+  updatedAt: number
+  workspacePath?: string | null
+  legacy?: boolean
+}
+
+export type ApprovalTier = 'auto' | 'session_trustable' | 'per_call'
+
+export type TrustScope = 'workspace_edit' | 'safe_readonly_command'
+
+export interface SessionFileChange {
+  id: string
+  sessionId: string
+  relativePath: string
+  existedBefore: boolean
+  diff: string
+  timestamp: number
+  reverted: boolean
+}
+
+export interface DesktopSnapshotPreview {
+  token: string
+  previewDataUrl: string
+  sourceLabel: string
+  width: number
+  height: number
+}
+
+export interface MascotStatusBubble {
+  text: string
+  tone: 'idle' | 'working' | 'approval' | 'done' | 'error'
+  ttlMs?: number
+}
+
+export interface SpeechAudioPacket {
+  runId: string
+  sequence: number
+  mimeType: string
+  data: Uint8Array
+}
+
+export interface SpeechSttState {
+  recording: boolean
+  transcribing: boolean
+  error?: string | null
+}
 
 export type ConversationRunPhase =
   | 'generating'
   | 'tool'
   | 'authorizing'
-  | 'tts'
   | 'cancelling'
 
 export type ConversationCommand =
-  | { type: 'send'; commandId: string; text: string }
+  | {
+      type: 'send'
+      commandId: string
+      text: string
+      origin?: 'text' | 'voice'
+      snapshotToken?: string
+    }
   | { type: 'cancel'; commandId: string }
   | { type: 'switchSession'; commandId: string; sessionId: string }
-  | { type: 'newSession'; commandId: string }
+  | { type: 'newSession'; commandId: string; workspacePath?: string | null }
+  | { type: 'importLegacy'; commandId: string; sessionId: string }
   | { type: 'deleteSession'; commandId: string; sessionId: string }
-  | { type: 'deleteMessage'; commandId: string; messageId: string }
   | {
       type: 'authorizeWebpage'
       commandId: string
       requestId: string
       allowed: boolean
+    }
+  | {
+      type: 'authorizeTool'
+      commandId: string
+      requestId: string
+      allowed: boolean
+      trustSession?: boolean
     }
 
 export interface PublicFailure {
@@ -30,6 +93,7 @@ export interface PublicFailure {
     | 'GENERATION_FAILED'
     | 'SESSION_NOT_FOUND'
     | 'WEBPAGE_DENIED'
+    | 'VISION_NOT_SUPPORTED'
     | 'STORAGE_FAILED'
   message: string
 }
@@ -37,8 +101,9 @@ export interface PublicFailure {
 export interface ActiveConversationRun {
   runId: string
   sessionId: string
-  userMessageId: string
+  userMessageId?: string
   assistantMessageId: string
+  origin?: 'text' | 'voice' | 'proactive'
   phase: ConversationRunPhase
   startedAt: number
 }
@@ -57,6 +122,27 @@ export interface ConversationSnapshot {
   run: ActiveConversationRun | null
   failure: PublicFailure | null
   webpageAuthorization: WebpageAuthorizationPrompt | null
+  toolAuthorization?: ToolAuthorizationPrompt | null
+  workspacePath?: string | null
+  legacy?: boolean
+  model?: string
+  trustedScopes?: TrustScope[]
+  sessionChanges?: SessionFileChange[]
+}
+
+export interface ToolAuthorizationPrompt {
+  requestId: string
+  runId: string
+  toolCallId: string
+  command: string
+  cwd: string
+  expiresAt: number
+  tier?: ApprovalTier
+  trustScope?: TrustScope
+  origin?: 'text' | 'voice' | 'proactive'
+  toolName?: string
+  path?: string
+  argsSummary?: string
 }
 
 export interface ConversationUpdate {
@@ -67,19 +153,10 @@ export interface ConversationUpdate {
   snapshot: ConversationSnapshot
   messageUpserts: Message[]
   terminal: boolean
-  audioReset?: boolean
 }
 
 export interface ConversationCommandResult {
   ok: boolean
   snapshot: ConversationSnapshot
   failure?: PublicFailure
-}
-
-export interface RuntimeToolUpdate {
-  id: string
-  name: string
-  arguments?: Record<string, string>
-  result?: string
-  status: ToolCall['status']
 }

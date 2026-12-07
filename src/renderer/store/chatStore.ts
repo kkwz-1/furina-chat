@@ -1,10 +1,12 @@
 import { create } from 'zustand'
-import type { AIStatus, Expression, Message } from '../../shared/types'
+import type { AIStatus, Message } from '../../shared/types'
 import type {
   ConversationCommandResult,
   ConversationSnapshot,
   ConversationUpdate,
   PublicFailure,
+  SessionFileChange,
+  SpeechSttState,
 } from '../../shared/conversation'
 import {
   createConversationClientState,
@@ -28,15 +30,14 @@ interface ChatState {
   activeSessionId: string
   failure: PublicFailure | null
   status: AIStatus
-  expression: Expression
   isStreaming: boolean
 
   applyConversationUpdate: (update: ConversationUpdate) => void
   applyConversationResult: (result: ConversationCommandResult) => void
   applyConversationSnapshot: (snapshot: ConversationSnapshot) => void
-  removeMessage: (id: string) => void
-  setExpression: (expression: Expression) => void
 
+  focusMode: boolean
+  setFocusMode: (value: boolean) => void
   settingsOpen: boolean
   setSettingsOpen: (value: boolean) => void
   memoryViewerOpen: boolean
@@ -45,6 +46,19 @@ interface ChatState {
   setCharacterName: (name: string) => void
   theme: 'light' | 'dark'
   setTheme: (theme: 'light' | 'dark') => void
+  ttsEnabled: boolean
+  sttEnabled: boolean
+  speechSttState: SpeechSttState
+  setSpeechSttState: (sttState: SpeechSttState) => void
+  sttController: { start: () => void; stop: () => void } | null
+  registerSttController: (
+    controller: { start: () => void; stop: () => void } | null,
+  ) => void
+  startStt: () => void
+  stopStt: () => void
+  toggleStt: () => void
+  applySessionChangeRevert: (updatedChange: SessionFileChange) => void
+  replaceSessionChanges: (sessionId: string, changes: SessionFileChange[]) => void
 }
 
 function statusFor(snapshot: ConversationSnapshot): AIStatus {
@@ -61,31 +75,7 @@ function statusFor(snapshot: ConversationSnapshot): AIStatus {
   return assistant?.content ? 'streaming' : 'sending'
 }
 
-function expressionFor(
-  previous: ConversationSnapshot,
-  next: ConversationSnapshot,
-): Expression {
-  if (next.run?.phase === 'tool' || next.run?.phase === 'authorizing') {
-    return 'thinking'
-  }
-  if (next.run) {
-    const assistant = next.messages.find(
-      (message) => message.id === next.run?.assistantMessageId,
-    )
-    return assistant?.content ? 'talking' : 'thinking'
-  }
-  if (next.failure) return 'confused'
-  if (previous.run && !next.run) {
-    const assistant = next.messages.find(
-      (message) => message.id === previous.run?.assistantMessageId,
-    )
-    return assistant?.finishReason === 'completed' ? 'happy' : 'idle'
-  }
-  return 'idle'
-}
-
 function synchronizedState(
-  current: ChatState,
   conversation: ConversationClientState,
 ): Partial<ChatState> {
   const snapshot = conversation.snapshot
@@ -95,7 +85,6 @@ function synchronizedState(
     activeSessionId: snapshot.sessionId,
     failure: snapshot.failure,
     status: statusFor(snapshot),
-    expression: expressionFor(current.conversation.snapshot, snapshot),
     isStreaming: snapshot.run !== null,
   }
 }
@@ -106,14 +95,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
   activeSessionId: '',
   failure: null,
   status: 'idle',
-  expression: 'idle',
   isStreaming: false,
 
   applyConversationUpdate: (update) => {
     set((state) => {
       const next = reduceConversationUpdate(state.conversation, update)
       if (next === state.conversation) return state
-      return synchronizedState(state, next)
+      return synchronizedState(next)
     })
   },
   applyConversationResult: (result) => {
@@ -123,19 +111,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
         result,
       )
       if (next === state.conversation) return state
-      return synchronizedState(state, next)
+      return synchronizedState(next)
     })
   },
   applyConversationSnapshot: (snapshot) => {
     get().applyConversationResult({ ok: true, snapshot })
   },
-  removeMessage: (id) => {
-    void window.api.deleteMessage(id).then((result) => {
-      get().applyConversationResult(result)
-    })
-  },
-  setExpression: (expression) => set({ expression }),
 
+  focusMode: false,
+  setFocusMode: (focusMode) => {
+    set({ focusMode })
+    void window.api.setSettings({ focusMode })
+  },
   settingsOpen: false,
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   memoryViewerOpen: false,
@@ -151,5 +138,83 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({ theme })
     document.documentElement.classList.toggle('dark', theme === 'dark')
     void window.api.setSettings({ theme })
+  },
+  ttsEnabled: false,
+  sttEnabled: false,
+  speechSttState: { recording: false, transcribing: false, error: null },
+  setSpeechSttState: (speechSttState) => set({ speechSttState }),
+  sttController: null,
+  registerSttController: (sttController) => set({ sttController }),
+  startStt: () => {
+    const controller = get().sttController
+    if (controller) {
+      controller.start()
+      return
+    }
+    const apiWithStt = window.api as { startStt?: () => void }
+    if (typeof apiWithStt.startStt === 'function') {
+      apiWithStt.startStt()
+      return
+    }
+    set({
+      speechSttState: {
+        recording: false,
+        transcribing: false,
+        error: '语音输入尚未初始化，请确认已开启 STT 设置。',
+      },
+    })
+  },
+  stopStt: () => {
+    const controller = get().sttController
+    if (controller) {
+      controller.stop()
+      return
+    }
+    const apiWithStt = window.api as { stopStt?: () => void }
+    if (typeof apiWithStt.stopStt === 'function') {
+      apiWithStt.stopStt()
+    }
+  },
+  toggleStt: () => {
+    if (get().speechSttState.recording) {
+      get().stopStt()
+    } else {
+      get().startStt()
+    }
+  },
+  applySessionChangeRevert: (updatedChange) => {
+    set((state) => {
+      const currentSnapshot = state.conversation.snapshot
+      if (currentSnapshot.sessionId !== updatedChange.sessionId) return state
+      const existing = currentSnapshot.sessionChanges ?? []
+      const hasMatch = existing.some((item) => item.id === updatedChange.id)
+      const nextChanges = hasMatch
+        ? existing.map((item) => (item.id === updatedChange.id ? updatedChange : item))
+        : [updatedChange, ...existing]
+      return {
+        conversation: {
+          ...state.conversation,
+          snapshot: {
+            ...currentSnapshot,
+            sessionChanges: nextChanges,
+          },
+        },
+      }
+    })
+  },
+  replaceSessionChanges: (sessionId, changes) => {
+    set((state) => {
+      const currentSnapshot = state.conversation.snapshot
+      if (currentSnapshot.sessionId !== sessionId) return state
+      return {
+        conversation: {
+          ...state.conversation,
+          snapshot: {
+            ...currentSnapshot,
+            sessionChanges: changes,
+          },
+        },
+      }
+    })
   },
 }))

@@ -1,4 +1,4 @@
-import { app, safeStorage } from 'electron'
+import electron from 'electron'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { APP_DATA_DIR, SETTINGS_FILE } from '../../shared/constants'
@@ -6,13 +6,15 @@ import {
   DEFAULT_RESOLVED_SETTINGS,
   type NonSensitiveSettings,
   type ResolvedAppSettings,
-  type SettingsDocumentV2,
+  type SettingsDocumentV3,
   type SettingsKeyStatus,
   type SettingsSecurityError,
   type SettingsUpdate,
   type SettingsView,
 } from '../../shared/settings'
-import type { AppSettings } from '../../shared/types'
+import type { AppSettings, McpServerConfig } from '../../shared/types'
+import { validateMcpServerConfig } from '../agent/mcp-client'
+import { isValidSkillId } from '../agent/skills'
 import {
   EMPTY_SECRETS,
   SecretStore,
@@ -22,8 +24,16 @@ import {
 } from './secret-store'
 
 const MAX_SETTINGS_FILE_BYTES = 1024 * 1024
+const MAX_ENABLED_SKILL_IDS = 64
+const MAX_MCP_SERVERS = 16
+const { app, safeStorage } = electron
 
 const NON_SENSITIVE_KEYS = [
+  'provider',
+  'openaiModel',
+  'anthropicModel',
+  'geminiModel',
+  'focusMode',
   'characterName',
   'model',
   'baseURL',
@@ -32,19 +42,19 @@ const NON_SENSITIVE_KEYS = [
   'embeddingBaseURL',
   'vectorWeight',
   'theme',
-  'ttsEnabled',
-  'ttsEngine',
-  'gptSovitsWorkPath',
-  'gptModelPath',
-  'sovitsModelPath',
-  'textLang',
-  'genieTtsWorkPath',
-  'onnxModelDir',
-  'refAudioPath',
-  'promptText',
-  'promptLang',
-  'speedFactor',
   'memoryEnabled',
+  'customSupportsVision',
+  'customContextWindow',
+  'ttsEnabled',
+  'ttsBaseURL',
+  'ttsModel',
+  'ttsVoice',
+  'sttEnabled',
+  'sttBaseURL',
+  'sttModel',
+  'workspaceContextEnabled',
+  'enabledSkillIds',
+  'mcpServers',
 ] as const satisfies ReadonlyArray<keyof NonSensitiveSettings>
 
 interface SettingsState {
@@ -71,7 +81,12 @@ export class SettingsStore {
   }
 
   loadResolvedSettings(): ResolvedAppSettings {
-    return { ...this.loadState().resolved }
+    const resolved = this.loadState().resolved
+    return {
+      ...resolved,
+      enabledSkillIds: [...resolved.enabledSkillIds],
+      mcpServers: cloneMcpServers(resolved.mcpServers),
+    }
   }
 
   loadView(): SettingsView {
@@ -106,10 +121,7 @@ export class SettingsStore {
       }
     }
 
-    const resolvedWithSecrets: ResolvedAppSettings = {
-      ...nextResolved,
-      ...nextSecrets,
-    }
+    const resolvedWithSecrets = withResolvedSecrets(nextResolved, nextSecrets)
 
     try {
       writeSettingsDocument(
@@ -142,10 +154,10 @@ export class SettingsStore {
     if (!fs.existsSync(this.settingsPath)) {
       const secretsResult = this.tryLoadSecrets()
       this.cached = {
-        resolved: {
-          ...DEFAULT_RESOLVED_SETTINGS,
-          ...secretsResult.secrets,
-        },
+        resolved: withResolvedSecrets(
+          DEFAULT_RESOLVED_SETTINGS,
+          secretsResult.secrets,
+        ),
         securityError: secretsResult.securityError,
         blockWrites: Boolean(secretsResult.securityError),
       }
@@ -168,6 +180,8 @@ export class SettingsStore {
       this.cached = {
         resolved: {
           ...DEFAULT_RESOLVED_SETTINGS,
+          enabledSkillIds: [...DEFAULT_RESOLVED_SETTINGS.enabledSkillIds],
+          mcpServers: cloneMcpServers(DEFAULT_RESOLVED_SETTINGS.mcpServers),
           memoryEnabled: true,
         },
         securityError: {
@@ -187,17 +201,13 @@ export class SettingsStore {
       legacySecrets,
     )
     const needsSanitization =
-      raw.schemaVersion !== 2 || containsSecretFields(raw)
+      raw.schemaVersion !== 3 || containsSecretFields(raw)
     if (
-      !needsSanitization
-      && !secretLoad.securityError
+      !secretLoad.securityError
       && hasMissingPersistedSecret(raw, secretLoad.secrets)
     ) {
       this.cached = {
-        resolved: {
-          ...nonSensitive,
-          ...secretLoad.secrets,
-        },
+        resolved: withResolvedSecrets(nonSensitive, secretLoad.secrets),
         securityError: {
           code: 'SECRET_DECRYPT_FAILED',
           message:
@@ -212,10 +222,7 @@ export class SettingsStore {
     if (needsSanitization) {
       if (secretLoad.securityError) {
         this.cached = {
-          resolved: {
-            ...nonSensitive,
-            ...mergedSecrets,
-          },
+          resolved: withResolvedSecrets(nonSensitive, mergedSecrets),
           securityError: secretLoad.securityError,
           blockWrites: true,
         }
@@ -228,10 +235,7 @@ export class SettingsStore {
           this.secretStore.save(mergedSecrets)
         } catch (error) {
           this.cached = {
-            resolved: {
-              ...nonSensitive,
-              ...mergedSecrets,
-            },
+            resolved: withResolvedSecrets(nonSensitive, mergedSecrets),
             securityError: securityErrorForMigration(error),
             blockWrites: true,
           }
@@ -242,17 +246,11 @@ export class SettingsStore {
       try {
         writeSettingsDocument(
           this.settingsPath,
-          createDocument({
-            ...nonSensitive,
-            ...mergedSecrets,
-          }),
+          createDocument(withResolvedSecrets(nonSensitive, mergedSecrets)),
         )
       } catch {
         this.cached = {
-          resolved: {
-            ...nonSensitive,
-            ...mergedSecrets,
-          },
+          resolved: withResolvedSecrets(nonSensitive, mergedSecrets),
           securityError: {
             code: 'SECRET_MIGRATION_FAILED',
             message:
@@ -265,10 +263,7 @@ export class SettingsStore {
     }
 
     this.cached = {
-      resolved: {
-        ...nonSensitive,
-        ...mergedSecrets,
-      },
+      resolved: withResolvedSecrets(nonSensitive, mergedSecrets),
       securityError: secretLoad.securityError,
       keyStatusOverride: secretLoad.securityError
         ? persistedKeyStatus(raw)
@@ -340,14 +335,16 @@ function normalizeNonSensitiveSettings(
 ): NonSensitiveSettings {
   const result = {
     ...DEFAULT_RESOLVED_SETTINGS,
+    enabledSkillIds: [...DEFAULT_RESOLVED_SETTINGS.enabledSkillIds],
+    mcpServers: cloneMcpServers(DEFAULT_RESOLVED_SETTINGS.mcpServers),
     memoryEnabled: existingInstallation,
   } as NonSensitiveSettings
 
   for (const key of NON_SENSITIVE_KEYS) {
     if (!Object.prototype.hasOwnProperty.call(raw, key)) continue
-    const value = raw[key]
-    if (isValidSettingValue(key, value)) {
-      ;(result as Record<string, unknown>)[key] = value
+    const normalized = normalizeSettingValue(key, raw[key])
+    if (normalized.valid) {
+      ;(result as Record<string, unknown>)[key] = normalized.value
     }
   }
   return result
@@ -357,26 +354,85 @@ function applyNonSensitiveUpdate(
   current: ResolvedAppSettings,
   update: SettingsUpdate,
 ): NonSensitiveSettings {
-  const result = { ...current } as NonSensitiveSettings
+  const result = {
+    ...current,
+    enabledSkillIds: [...current.enabledSkillIds],
+    mcpServers: cloneMcpServers(current.mcpServers),
+  } as NonSensitiveSettings
   const raw = update as Record<string, unknown>
   for (const key of NON_SENSITIVE_KEYS) {
     if (!Object.prototype.hasOwnProperty.call(raw, key)) continue
-    const value = raw[key]
-    if (isValidSettingValue(key, value)) {
-      ;(result as Record<string, unknown>)[key] = value
+    const normalized = normalizeSettingValue(key, raw[key])
+    if (normalized.valid) {
+      ;(result as Record<string, unknown>)[key] = normalized.value
     }
   }
   return result
+}
+
+function normalizeSettingValue(
+  key: (typeof NON_SENSITIVE_KEYS)[number],
+  value: unknown,
+): { valid: true; value: unknown } | { valid: false } {
+  if (key === 'enabledSkillIds') {
+    const normalized = normalizeEnabledSkillIds(value)
+    return normalized ? { valid: true, value: normalized } : { valid: false }
+  }
+  if (key === 'mcpServers') {
+    const normalized = normalizeMcpServers(value)
+    return normalized ? { valid: true, value: normalized } : { valid: false }
+  }
+  if (!isValidSettingValue(key, value)) return { valid: false }
+  return { valid: true, value }
+}
+
+function normalizeEnabledSkillIds(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > MAX_ENABLED_SKILL_IDS) return null
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || !isValidSkillId(item)) return null
+    if (seen.has(item)) continue
+    seen.add(item)
+    result.push(item)
+  }
+  return result
+}
+
+function normalizeMcpServers(value: unknown): McpServerConfig[] | null {
+  if (!Array.isArray(value) || value.length > MAX_MCP_SERVERS) return null
+  const result: McpServerConfig[] = []
+  const seenIds = new Set<string>()
+  for (const item of value) {
+    const validated = validateMcpServerConfig(item)
+    if (!validated) return null
+    const normalizedId = validated.id.toLowerCase()
+    if (seenIds.has(normalizedId)) return null
+    seenIds.add(normalizedId)
+    result.push({
+      id: validated.id,
+      name: validated.name,
+      command: validated.command,
+      args: [...validated.args],
+      enabled: validated.enabled,
+    })
+  }
+  return result
+}
+
+function cloneMcpServers(servers: readonly McpServerConfig[]): McpServerConfig[] {
+  return servers.map((server) => ({
+    ...server,
+    args: [...server.args],
+  }))
 }
 
 function isValidSettingValue(
   key: (typeof NON_SENSITIVE_KEYS)[number],
   value: unknown,
 ): boolean {
+  if (key === 'provider') return ['custom', 'openai', 'anthropic', 'google'].includes(String(value))
   if (key === 'theme') return value === 'light' || value === 'dark'
-  if (key === 'ttsEngine') {
-    return value === 'gpt-sovits' || value === 'genie'
-  }
   if (key === 'vectorWeight') {
     return (
       typeof value === 'number' &&
@@ -385,12 +441,12 @@ function isValidSettingValue(
       value <= 1
     )
   }
-  if (key === 'speedFactor') {
+  if (key === 'customContextWindow') {
     return (
       typeof value === 'number' &&
-      Number.isFinite(value) &&
-      value >= 0.5 &&
-      value <= 2
+      Number.isInteger(value) &&
+      value >= 4_096 &&
+      value <= 2_000_000
     )
   }
 
@@ -403,6 +459,9 @@ function applySecretUpdate(
   update: SettingsUpdate,
 ): StoredSecrets {
   return {
+    openaiApiKey: update.clearOpenaiApiKey ? '' : replacementOrCurrent(update.openaiApiKey, current.openaiApiKey ?? ''),
+    anthropicApiKey: update.clearAnthropicApiKey ? '' : replacementOrCurrent(update.anthropicApiKey, current.anthropicApiKey ?? ''),
+    geminiApiKey: update.clearGeminiApiKey ? '' : replacementOrCurrent(update.geminiApiKey, current.geminiApiKey ?? ''),
     apiKey: update.clearApiKey
       ? ''
       : replacementOrCurrent(update.apiKey, current.apiKey),
@@ -415,6 +474,12 @@ function applySecretUpdate(
           update.embeddingApiKey,
           current.embeddingApiKey,
         ),
+    ttsApiKey: update.clearTtsApiKey
+      ? ''
+      : replacementOrCurrent(update.ttsApiKey, current.ttsApiKey ?? ''),
+    sttApiKey: update.clearSttApiKey
+      ? ''
+      : replacementOrCurrent(update.sttApiKey, current.sttApiKey ?? ''),
   }
 }
 
@@ -430,19 +495,29 @@ function replacementOrCurrent(
 
 function extractLegacySecrets(raw: Record<string, unknown>): StoredSecrets {
   return {
+    openaiApiKey: typeof raw.openaiApiKey === 'string' ? raw.openaiApiKey : '',
+    anthropicApiKey: typeof raw.anthropicApiKey === 'string' ? raw.anthropicApiKey : '',
+    geminiApiKey: typeof raw.geminiApiKey === 'string' ? raw.geminiApiKey : '',
     apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
     tavilyApiKey:
       typeof raw.tavilyApiKey === 'string' ? raw.tavilyApiKey : '',
     embeddingApiKey:
       typeof raw.embeddingApiKey === 'string' ? raw.embeddingApiKey : '',
+    ttsApiKey: typeof raw.ttsApiKey === 'string' ? raw.ttsApiKey : '',
+    sttApiKey: typeof raw.sttApiKey === 'string' ? raw.sttApiKey : '',
   }
 }
 
 function extractSecrets(settings: ResolvedAppSettings): StoredSecrets {
   return {
+    openaiApiKey: settings.openaiApiKey,
+    anthropicApiKey: settings.anthropicApiKey,
+    geminiApiKey: settings.geminiApiKey,
     apiKey: settings.apiKey,
     tavilyApiKey: settings.tavilyApiKey,
     embeddingApiKey: settings.embeddingApiKey,
+    ttsApiKey: settings.ttsApiKey,
+    sttApiKey: settings.sttApiKey,
   }
 }
 
@@ -451,15 +526,24 @@ function mergeLegacySecrets(
   legacy: StoredSecrets,
 ): StoredSecrets {
   return {
+    ...encrypted,
+    openaiApiKey: legacy.openaiApiKey || encrypted.openaiApiKey || '',
+    anthropicApiKey: legacy.anthropicApiKey || encrypted.anthropicApiKey || '',
+    geminiApiKey: legacy.geminiApiKey || encrypted.geminiApiKey || '',
     apiKey: legacy.apiKey || encrypted.apiKey,
     tavilyApiKey: legacy.tavilyApiKey || encrypted.tavilyApiKey,
     embeddingApiKey:
       legacy.embeddingApiKey || encrypted.embeddingApiKey,
+    ttsApiKey: legacy.ttsApiKey || encrypted.ttsApiKey || '',
+    sttApiKey: legacy.sttApiKey || encrypted.sttApiKey || '',
   }
 }
 
 function containsSecretFields(raw: Record<string, unknown>): boolean {
   return (
+    ['openaiApiKey', 'anthropicApiKey', 'geminiApiKey', 'ttsApiKey', 'sttApiKey'].some(
+      (key) => Object.prototype.hasOwnProperty.call(raw, key),
+    ) ||
     Object.prototype.hasOwnProperty.call(raw, 'apiKey') ||
     Object.prototype.hasOwnProperty.call(raw, 'tavilyApiKey') ||
     Object.prototype.hasOwnProperty.call(raw, 'embeddingApiKey')
@@ -468,29 +552,43 @@ function containsSecretFields(raw: Record<string, unknown>): boolean {
 
 function hasAnySecret(secrets: StoredSecrets): boolean {
   return Boolean(
+    secrets.openaiApiKey || secrets.anthropicApiKey || secrets.geminiApiKey ||
     secrets.apiKey ||
       secrets.tavilyApiKey ||
-      secrets.embeddingApiKey,
+      secrets.embeddingApiKey ||
+      secrets.ttsApiKey ||
+      secrets.sttApiKey,
   )
 }
 
 function sameSecrets(left: StoredSecrets, right: StoredSecrets): boolean {
   return (
+    (left.openaiApiKey ?? '') === (right.openaiApiKey ?? '') &&
+    (left.anthropicApiKey ?? '') === (right.anthropicApiKey ?? '') &&
+    (left.geminiApiKey ?? '') === (right.geminiApiKey ?? '') &&
     left.apiKey === right.apiKey &&
     left.tavilyApiKey === right.tavilyApiKey &&
-    left.embeddingApiKey === right.embeddingApiKey
+    left.embeddingApiKey === right.embeddingApiKey &&
+    (left.ttsApiKey ?? '') === (right.ttsApiKey ?? '') &&
+    (left.sttApiKey ?? '') === (right.sttApiKey ?? '')
   )
 }
 
 function createDocument(
   resolved: ResolvedAppSettings,
-): SettingsDocumentV2 {
+): SettingsDocumentV3 {
   const nonSensitive = {} as NonSensitiveSettings
   for (const key of NON_SENSITIVE_KEYS) {
-    ;(nonSensitive as Record<string, unknown>)[key] = resolved[key]
+    if (key === 'enabledSkillIds') {
+      nonSensitive.enabledSkillIds = [...resolved.enabledSkillIds]
+    } else if (key === 'mcpServers') {
+      nonSensitive.mcpServers = cloneMcpServers(resolved.mcpServers)
+    } else {
+      ;(nonSensitive as Record<string, unknown>)[key] = resolved[key]
+    }
   }
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     ...nonSensitive,
     ...keyStatus(resolved),
   }
@@ -511,9 +609,14 @@ function persistedKeyStatus(
   raw: Record<string, unknown>,
 ): SettingsKeyStatus {
   return {
+    hasOpenaiApiKey: raw.hasOpenaiApiKey === true,
+    hasAnthropicApiKey: raw.hasAnthropicApiKey === true,
+    hasGeminiApiKey: raw.hasGeminiApiKey === true,
     hasApiKey: raw.hasApiKey === true,
     hasTavilyApiKey: raw.hasTavilyApiKey === true,
     hasEmbeddingApiKey: raw.hasEmbeddingApiKey === true,
+    hasTtsApiKey: raw.hasTtsApiKey === true,
+    hasSttApiKey: raw.hasSttApiKey === true,
   }
 }
 
@@ -523,6 +626,10 @@ function hasMissingPersistedSecret(
 ): boolean {
   const persisted = persistedKeyStatus(raw)
   return (
+    (persisted.hasOpenaiApiKey && !secrets.openaiApiKey)
+    || (persisted.hasAnthropicApiKey && !secrets.anthropicApiKey)
+    || (persisted.hasGeminiApiKey && !secrets.geminiApiKey)
+    ||
     (persisted.hasApiKey && secrets.apiKey.length === 0)
     || (
       persisted.hasTavilyApiKey
@@ -532,20 +639,27 @@ function hasMissingPersistedSecret(
       persisted.hasEmbeddingApiKey
       && secrets.embeddingApiKey.length === 0
     )
+    || (persisted.hasTtsApiKey && !secrets.ttsApiKey)
+    || (persisted.hasSttApiKey && !secrets.sttApiKey)
   )
 }
 
 function keyStatus(settings: ResolvedAppSettings): SettingsKeyStatus {
   return {
+    hasOpenaiApiKey: Boolean(settings.openaiApiKey),
+    hasAnthropicApiKey: Boolean(settings.anthropicApiKey),
+    hasGeminiApiKey: Boolean(settings.geminiApiKey),
     hasApiKey: settings.apiKey.length > 0,
     hasTavilyApiKey: settings.tavilyApiKey.length > 0,
     hasEmbeddingApiKey: settings.embeddingApiKey.length > 0,
+    hasTtsApiKey: Boolean(settings.ttsApiKey),
+    hasSttApiKey: Boolean(settings.sttApiKey),
   }
 }
 
 function writeSettingsDocument(
   filePath: string,
-  document: SettingsDocumentV2,
+  document: SettingsDocumentV3,
 ): void {
   const directory = path.dirname(filePath)
   fs.mkdirSync(directory, { recursive: true })
@@ -627,6 +741,18 @@ function securityErrorForSave(error: unknown): SettingsSecurityError {
   return {
     code: 'SECRET_MIGRATION_FAILED',
     message: '密钥加密失败，本次设置未保存。',
+  }
+}
+
+function withResolvedSecrets(
+  nonSensitive: NonSensitiveSettings,
+  secrets: StoredSecrets,
+): ResolvedAppSettings {
+  return {
+    ...nonSensitive,
+    ...secrets,
+    ttsApiKey: secrets.ttsApiKey ?? '',
+    sttApiKey: secrets.sttApiKey ?? '',
   }
 }
 
